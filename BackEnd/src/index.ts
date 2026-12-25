@@ -78,18 +78,46 @@ if (frontendOrigin && frontendOrigin !== '*') {
   // Parse la liste d'origines autorisées (séparées par des virgules)
   const allowed = frontendOrigin.split(',').map(s => s.trim()).filter(Boolean);
   
+  // Hôtes autorisés (dérivés de FRONTEND_ORIGIN) + variantes www.
+  const allowedHosts = new Set(
+    allowed.map((o: string) => {
+      try { return new URL(o).hostname; } catch { return o; }
+    })
+  );
+
+  // Origine autorisée si : dans la liste exacte, variante www. d'un hôte
+  // autorisé, sous-domaine de biencouvert.fr, ou déploiement front Vercel.
+  // (Correctif 25/12/2026 : FRONTEND_ORIGIN ne contenait que l'apex
+  // https://biencouvert.fr ; le front tourne sur https://www.biencouvert.fr,
+  // dont toutes les requêtes étaient rejetées par CORS -> 500 HTML.)
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (allowed.includes(origin)) return true;
+    let host = '';
+    try { host = new URL(origin).hostname; } catch { return false; }
+    for (const h of allowedHosts) {
+      if (host === h || host === `www.${h}`) return true;
+    }
+    if (host === 'biencouvert.fr' || host.endsWith('.biencouvert.fr')) return true;
+    if (host === 'biencouvert-front.vercel.app') return true;
+    return false;
+  };
+
   corsOptions = {
     origin: (origin: any, callback: any) => {
       // Cas 1 : Requête sans origin (curl, Postman, etc.) -> autorisé en dev
       if (!origin) return callback(null, true);
-      
-      // Cas 2 : Origin dans la liste blanche -> autorisé
-      if (allowed.includes(origin)) return callback(null, true);
-      
+
+      // Cas 2 : Origin autorisée (liste, www., sous-domaine, front Vercel)
+      if (isAllowedOrigin(origin)) return callback(null, true);
+
       // Cas 3 : Origin non autorisée -> rejet
       return callback(new Error('Not allowed by CORS'), false);
     },
-    credentials: true  // 🔒 Autorise les cookies httpOnly cross-origin
+    credentials: true,  // 🔒 Autorise les cookies httpOnly cross-origin
+    // Headers explicites : le preflight doit autoriser X-CSRF-Token
+    // (le front l'envoie sur ses requêtes mutantes).
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token'],
+    optionsSuccessStatus: 204
   };
 } else {
   // Mode développement : tout autorisé avec credentials
@@ -276,6 +304,23 @@ app.use('/api/admin', csrfMiddleware, adminRoutes);                          // 
 
 
 // -----------------------------------------------------------------------------
+
+// -----------------------------------------------------------------------------
+// Gestionnaire d'erreurs global : jamais de page HTML 500 Express par défaut.
+// - Origine CORS refusée -> 403 JSON (au lieu de 500 HTML sans headers CORS)
+// - Token CSRF invalide -> 403 JSON (au lieu de 403 HTML)
+// - Le reste -> 500 JSON
+// -----------------------------------------------------------------------------
+app.use((err: any, _req: any, res: any, _next: any) => {
+  if (err && err.message === 'Not allowed by CORS') {
+    return res.status(403).json({ message: 'Not allowed by CORS' });
+  }
+  if (err && (err.code === 'EBADCSRFTOKEN' || err.status === 403)) {
+    return res.status(403).json({ message: 'Invalid CSRF token' });
+  }
+  console.error(err);
+  return res.status(500).json({ message: 'Server error' });
+});
 
 const PORT = parseInt(process.env.PORT || '4000', 10);  // Port configurable via variable d'environnement
 
