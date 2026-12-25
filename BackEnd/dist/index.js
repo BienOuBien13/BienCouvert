@@ -78,8 +78,6 @@ if (frontendOrigin && frontendOrigin !== '*') {
             // Cas 1 : Requête sans origin (curl, Postman, etc.) -> autorisé en dev
             if (!origin)
                 return callback(null, true);
-            // Debug log pour voir l'origin et la whitelist
-            console.log('CORS origin:', origin, 'allowed:', allowed);
             // Cas 2 : Origin dans la liste blanche -> autorisé
             if (allowed.includes(origin))
                 return callback(null, true);
@@ -131,7 +129,15 @@ const { invalidCsrfTokenError, // Erreur si token invalide
 generateCsrfToken, // Fonction pour générer token
 doubleCsrfProtection, // Middleware pour valider token CSRF
  } = (0, csrf_csrf_1.doubleCsrf)({
-    getSecret: () => process.env.CSRF_SECRET || 'csrf-secret-change-in-production',
+    // P0 Vercel : aucun secret par défaut ('csrf-secret-change-in-production'
+    // était une clé connue de tous). REQUIRED_ENV ci-dessus quitte déjà si
+    // CSRF_SECRET manque ; ce garde-fou évite tout démarrage sans secret.
+    getSecret: () => {
+        const s = process.env.CSRF_SECRET;
+        if (!s)
+            throw new Error('CSRF_SECRET manquant — définir la variable d\'environnement CSRF_SECRET');
+        return s;
+    },
     cookieName: 'x-csrf-token',
     cookieOptions: {
         httpOnly: true,
@@ -178,7 +184,10 @@ const apiLimiter = (0, express_rate_limit_1.default)({
         /\/api\/auth\/me/.test(req.originalUrl) ||
         /\/api\/policies\/central-cg\/[^/]+\/vectorization-status/.test(req.originalUrl) ||
         /\/api\/policies\/central-cg\/[^/]+\/reprocess/.test(req.originalUrl) ||
-        /\/api\/masterdata\//.test(req.originalUrl)
+        /\/api\/masterdata\//.test(req.originalUrl) ||
+        /\/api\/csrf-token/.test(req.originalUrl) ||
+        (req.method === 'GET' && /\/api\/cg\/central\//.test(req.originalUrl)) ||
+        (req.method === 'GET' && /\/api\/admin\/catalogue\/job/.test(req.originalUrl))
 });
 // Limiter strict pour les routes IA (prévention des coûts API Gemini incontrôlés)
 const aiLimiter = (0, express_rate_limit_1.default)({
@@ -198,8 +207,8 @@ const masterdataLimiter = (0, express_rate_limit_1.default)({
 });
 // Application des middlewares
 app.use((0, cors_1.default)(corsOptions)); // Gestion CORS
-app.use(body_parser_1.default.json({ limit: '50mb' })); // Parse JSON (max 50MB pour documents base64)
-app.use(body_parser_1.default.urlencoded({ limit: '50mb', extended: true })); // Parse form data
+app.use(body_parser_1.default.json({ limit: '4mb' })); // P0 Vercel : requêtes limitées à 4,5 Mo en Hobby
+app.use(body_parser_1.default.urlencoded({ limit: '4mb', extended: true })); // (les uploads base64 ne passent plus — voir routes)
 app.use('/api/', apiLimiter); // 🔒 Rate limiting général sur toutes les routes API
 // -----------------------------------------------------------------------------
 // Routes de l'API
@@ -244,22 +253,31 @@ app.use('/api/admin', csrfMiddleware, admin_1.default); // 🔬 Admin (non-régr
 // Les routes /api/admin/token-stats sont définies dans admin.ts (authMiddleware + adminMiddleware)
 // -----------------------------------------------------------------------------
 const PORT = parseInt(process.env.PORT || '4000', 10); // Port configurable via variable d'environnement
-// Initialisation de la table d'audit au démarrage
-(0, auditService_1.initAuditTable)().then(async () => {
-    // Tables authentification et contact
-    await (0, dbInitService_1.initPasswordResetsTable)();
-    await (0, dbInitService_1.initEmailVerificationsTable)();
-    await (0, dbInitService_1.initRdvRequestsTable)();
-    await (0, dbInitService_1.initPartnerTables)();
-    // Vérification connexion SMTP (non bloquante)
-    (0, emailService_1.verifySmtpConnection)();
-    // Purge quotidienne des tokens expirés
-    (0, dbInitService_1.purgeExpiredTokens)();
-    setInterval(dbInitService_1.purgeExpiredTokens, 24 * 60 * 60 * 1000);
-    app.listen(PORT, '0.0.0.0', () => {
-        console.log(`AssurClair backend listening on 0.0.0.0:${PORT}`);
+// P0 Vercel : en mode serverless (VERCEL=1, défini automatiquement par Vercel),
+// l'app est exportée et servie par la fonction BackEnd/api/index.ts : pas de
+// listen(), pas de setInterval (l'instance meurt après chaque requête), pas
+// d'init au démarrage (les tables existent déjà via les migrations Neon).
+// La purge des tokens expirés est déclenchée par le cron Vercel quotidien
+// (POST /api/admin/purge-tokens, voir routes/admin.ts).
+if (process.env.VERCEL !== '1') {
+    // Initialisation de la table d'audit au démarrage (local / VM uniquement)
+    (0, auditService_1.initAuditTable)().then(async () => {
+        // Tables authentification et contact
+        await (0, dbInitService_1.initPasswordResetsTable)();
+        await (0, dbInitService_1.initEmailVerificationsTable)();
+        await (0, dbInitService_1.initRdvRequestsTable)();
+        await (0, dbInitService_1.initPartnerTables)();
+        // Vérification connexion SMTP (non bloquante)
+        (0, emailService_1.verifySmtpConnection)();
+        // Purge quotidienne des tokens expirés
+        (0, dbInitService_1.purgeExpiredTokens)();
+        setInterval(dbInitService_1.purgeExpiredTokens, 24 * 60 * 60 * 1000);
+        app.listen(PORT, '0.0.0.0', () => {
+            console.log(`AssurClair backend listening on 0.0.0.0:${PORT}`);
+        });
+    }).catch(err => {
+        console.error('❌ Erreur initialisation:', err);
+        process.exit(1);
     });
-}).catch(err => {
-    console.error('❌ Erreur initialisation:', err);
-    process.exit(1);
-});
+}
+exports.default = app;

@@ -19,8 +19,21 @@ import { query } from '../db';
 // -----------------------------------------------------------------------------
 
 const router = Router();
-// Clé secrète pour signer les tokens JWT (à configurer via variable d'environnement en production)
-const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret';
+// P0 Vercel : aucun secret par défaut. 'dev_secret' permettait à quiconque de
+// signer des JWT valides. Le démarrage refuse de tourner sans JWT_SECRET
+// (contrôle redondant avec src/index.ts, qui quitte si la variable manque).
+const JWT_SECRET = process.env.JWT_SECRET as string;
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET manquant — définir la variable d\'environnement JWT_SECRET');
+}
+
+// Durée de vie des JWT : 24 h (audit prod : 7 j trop long).
+// Renouvellement via POST /api/auth/renew.
+const JWT_EXPIRES_IN = '24h';
+const JWT_COOKIE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Cookie sameSite : 'lax' suffit quand front et API sont sur le même site
+// (biencouvert.fr + api.biencouvert.fr). Surcharger avec COOKIE_SAMESITE=lax|strict|none.
+const COOKIE_SAMESITE = (process.env.COOKIE_SAMESITE as 'lax' | 'strict' | 'none') || 'lax';
 
 // 🔒 Rate limiter strict réservé aux routes d'authentification (login / register uniquement)
 // Les routes protégées comme PUT /me ou GET /me ne sont PAS limitées
@@ -42,7 +55,7 @@ function signToken(user: User) {
   return jwt.sign(
     { id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, isAdmin: user.isAdmin || false, isPartner: user.isPartner || false },
     JWT_SECRET,
-    { expiresIn: '7d' }
+    { expiresIn: JWT_EXPIRES_IN }
   );
 }
 
@@ -201,8 +214,8 @@ router.post('/register', authLimiter, [
     res.cookie('token', token, {
       httpOnly: true,        // Inaccessible depuis JavaScript (protection XSS)
       secure: process.env.NODE_ENV === 'production', // HTTPS uniquement en production
-      sameSite: 'strict',    // Protection CSRF
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 jours
+      sameSite: COOKIE_SAMESITE,
+      maxAge: JWT_COOKIE_MAX_AGE_MS,
       path: '/'
     });
     
@@ -292,8 +305,8 @@ router.post('/login', authLimiter, [
     res.cookie('token', token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      sameSite: COOKIE_SAMESITE,
+      maxAge: JWT_COOKIE_MAX_AGE_MS,
       path: '/'
     });
     
@@ -338,7 +351,7 @@ router.post('/logout', authMiddleware, async (req: any, res) => {
   res.clearCookie('token', {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
-    sameSite: 'strict',
+    sameSite: COOKIE_SAMESITE,
     path: '/'
   });
   
@@ -637,8 +650,8 @@ router.post('/renew', authMiddleware, async (req: any, res: any) => {
     res.cookie('token', newToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      sameSite: COOKIE_SAMESITE,
+      maxAge: JWT_COOKIE_MAX_AGE_MS,
       path: '/'
     });
 

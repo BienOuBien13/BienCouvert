@@ -83,8 +83,6 @@ if (frontendOrigin && frontendOrigin !== '*') {
       // Cas 1 : Requête sans origin (curl, Postman, etc.) -> autorisé en dev
       if (!origin) return callback(null, true);
       
-      // Debug log pour voir l'origin et la whitelist
-      console.log('CORS origin:', origin, 'allowed:', allowed);
       // Cas 2 : Origin dans la liste blanche -> autorisé
       if (allowed.includes(origin)) return callback(null, true);
       
@@ -140,7 +138,14 @@ const {
   generateCsrfToken, // Fonction pour générer token
   doubleCsrfProtection, // Middleware pour valider token CSRF
 } = doubleCsrf({
-  getSecret: () => process.env.CSRF_SECRET || 'csrf-secret-change-in-production',
+  // P0 Vercel : aucun secret par défaut ('csrf-secret-change-in-production'
+  // était une clé connue de tous). REQUIRED_ENV ci-dessus quitte déjà si
+  // CSRF_SECRET manque ; ce garde-fou évite tout démarrage sans secret.
+  getSecret: () => {
+    const s = process.env.CSRF_SECRET;
+    if (!s) throw new Error('CSRF_SECRET manquant — définir la variable d\'environnement CSRF_SECRET');
+    return s;
+  },
   cookieName: 'x-csrf-token',
   cookieOptions: {
     httpOnly: true,
@@ -219,8 +224,8 @@ const masterdataLimiter = rateLimit({
 
 // Application des middlewares
 app.use(cors(corsOptions));                               // Gestion CORS
-app.use(bodyParser.json({ limit: '50mb' }));            // Parse JSON (max 50MB pour documents base64)
-app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));     // Parse form data
+app.use(bodyParser.json({ limit: '4mb' }));               // P0 Vercel : requêtes limitées à 4,5 Mo en Hobby
+app.use(bodyParser.urlencoded({ limit: '4mb', extended: true }));      // (les uploads base64 ne passent plus — voir routes)
 app.use('/api/', apiLimiter);                            // 🔒 Rate limiting général sur toutes les routes API
 
 // -----------------------------------------------------------------------------
@@ -274,22 +279,32 @@ app.use('/api/admin', csrfMiddleware, adminRoutes);                          // 
 
 const PORT = parseInt(process.env.PORT || '4000', 10);  // Port configurable via variable d'environnement
 
-// Initialisation de la table d'audit au démarrage
-initAuditTable().then(async () => {
-  // Tables authentification et contact
-  await initPasswordResetsTable();
-  await initEmailVerificationsTable();
-  await initRdvRequestsTable();
-  await initPartnerTables();
-  // Vérification connexion SMTP (non bloquante)
-  verifySmtpConnection();
-  // Purge quotidienne des tokens expirés
-  purgeExpiredTokens();
-  setInterval(purgeExpiredTokens, 24 * 60 * 60 * 1000);
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`AssurClair backend listening on 0.0.0.0:${PORT}`);
+// P0 Vercel : en mode serverless (VERCEL=1, défini automatiquement par Vercel),
+// l'app est exportée et servie par la fonction BackEnd/api/index.ts : pas de
+// listen(), pas de setInterval (l'instance meurt après chaque requête), pas
+// d'init au démarrage (les tables existent déjà via les migrations Neon).
+// La purge des tokens expirés est déclenchée par le cron Vercel quotidien
+// (POST /api/admin/purge-tokens, voir routes/admin.ts).
+if (process.env.VERCEL !== '1') {
+  // Initialisation de la table d'audit au démarrage (local / VM uniquement)
+  initAuditTable().then(async () => {
+    // Tables authentification et contact
+    await initPasswordResetsTable();
+    await initEmailVerificationsTable();
+    await initRdvRequestsTable();
+    await initPartnerTables();
+    // Vérification connexion SMTP (non bloquante)
+    verifySmtpConnection();
+    // Purge quotidienne des tokens expirés
+    purgeExpiredTokens();
+    setInterval(purgeExpiredTokens, 24 * 60 * 60 * 1000);
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`AssurClair backend listening on 0.0.0.0:${PORT}`);
+    });
+  }).catch(err => {
+    console.error('❌ Erreur initialisation:', err);
+    process.exit(1);
   });
-}).catch(err => {
-  console.error('❌ Erreur initialisation:', err);
-  process.exit(1);
-});
+}
+
+export default app;

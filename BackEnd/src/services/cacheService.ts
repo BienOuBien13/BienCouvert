@@ -1,43 +1,43 @@
 /**
- * Service de cache Redis (ioredis) pour AssurClair
- * Cache les réponses IA/RAG coûteuses avec un TTL configurable.
- * Fallback gracieux si Redis est indisponible (pas de cache, pas d'erreur).
+ * Service de cache EN MÉMOIRE pour AssurClair (P0 Vercel).
+ * Remplace la version Redis (ioredis) : pas de Redis en serverless Vercel.
+ *
+ * Comportement : le cache ne vit que le temps d'une instance (quelques
+ * requêtes) — en pratique, comme l'ancien fallback quand Redis était down
+ * (pas de cache, pas d'erreur). Les réponses IA/RAG coûteuses ne sont donc
+ * plus partagées entre instances ; c'est le prix du serverless gratuit.
+ * Si un cache partagé devient nécessaire : Vercel KV / Upstash Redis.
+ *
+ * API identique à l'ancienne version : makeCacheKey, cacheGet, cacheSet,
+ * cacheDel, cacheDelPattern.
  *
  * Variables d'environnement :
- *   REDIS_URL   — ex: redis://localhost:6379 (défaut si non défini)
  *   CACHE_TTL   — TTL en secondes (défaut: 1800 = 30 min)
+ *   CACHE_MAX   — nombre max d'entrées (défaut: 500, éviction FIFO)
  */
 
-import Redis from 'ioredis';
 import crypto from 'crypto';
 
-const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const CACHE_TTL = parseInt(process.env.CACHE_TTL || '1800', 10); // 30 min
+const CACHE_MAX = parseInt(process.env.CACHE_MAX || '500', 10);
 
-let redis: Redis | null = null;
-let _redisDisabledUntil = 0; // timestamp : ne pas réessayer avant cette date
+interface Entry {
+  value: string;
+  expiresAt: number;
+}
 
-function getRedis(): Redis | null {
-  if (Date.now() < _redisDisabledUntil) return null; // cooldown actif
-  if (redis) return redis;
-  try {
-    redis = new Redis(REDIS_URL, {
-      enableOfflineQueue: false,   // Évite l'accumulation en mémoire si Redis est down
-      lazyConnect: true,
-      maxRetriesPerRequest: 1,     // Ne pas bloquer longtemps si Redis répond pas
-    });
-    redis.on('connect', () => console.log('✅ Redis connecté —', REDIS_URL));
-    redis.on('error', (err) => {
-      if (Date.now() >= _redisDisabledUntil) {
-        // Premier échec : log + cooldown 5 min
-        console.warn(`⚠️  Redis indisponible (cache désactivé 5 min): ${err.message}`);
-        _redisDisabledUntil = Date.now() + 5 * 60 * 1000;
-      }
-      redis = null; // Reset connexion
-    });
-    return redis;
-  } catch {
-    return null;
+const store = new Map<string, Entry>();
+
+function prune(): void {
+  const now = Date.now();
+  for (const [k, e] of store) {
+    if (e.expiresAt <= now) store.delete(k);
+  }
+  while (store.size > CACHE_MAX) {
+    // Éviction FIFO : la plus ancienne entrée insérée part en premier.
+    const oldest = store.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    store.delete(oldest);
   }
 }
 
@@ -49,49 +49,36 @@ export function makeCacheKey(prefix: string, ...parts: string[]): string {
 
 /** Tente de lire une entrée depuis le cache */
 export async function cacheGet<T>(key: string): Promise<T | null> {
-  const client = getRedis();
-  if (!client) return null;
+  const entry = store.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    store.delete(key);
+    return null;
+  }
   try {
-    const value = await client.get(key);
-    if (!value) return null;
-    return JSON.parse(value) as T;
-  } catch (err: any) {
-    console.warn('⚠️  cacheGet erreur:', err.message);
+    return JSON.parse(entry.value) as T;
+  } catch {
+    store.delete(key);
     return null;
   }
 }
 
 /** Stocke une entrée dans le cache avec TTL */
 export async function cacheSet(key: string, value: unknown, ttl = CACHE_TTL): Promise<void> {
-  const client = getRedis();
-  if (!client) return;
-  try {
-    await client.setex(key, ttl, JSON.stringify(value));
-  } catch (err: any) {
-    console.warn('⚠️  cacheSet erreur:', err.message);
-  }
+  prune();
+  store.set(key, { value: JSON.stringify(value), expiresAt: Date.now() + ttl * 1000 });
 }
 
 /** Invalide une clé (ex: après modification d'une policy) */
 export async function cacheDel(key: string): Promise<void> {
-  const client = getRedis();
-  if (!client) return;
-  try {
-    await client.del(key);
-  } catch { /* silencieux */ }
+  store.delete(key);
 }
 
 /** Invalide toutes les clés d'un pattern (ex: pour un userId) */
 export async function cacheDelPattern(pattern: string): Promise<void> {
-  const client = getRedis();
-  if (!client) return;
-  try {
-    const keys = await client.keys(pattern);
-    if (keys.length > 0) {
-      await client.del(...keys);
-      console.log(`🗑️  Cache invalidé: ${keys.length} clé(s) — pattern: ${pattern}`);
-    }
-  } catch (err: any) {
-    console.warn('⚠️  cacheDelPattern erreur:', err.message);
+  // Supporte les patterns simples avec '*' (ex: 'assurclair:chat:*').
+  const re = new RegExp('^' + pattern.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+  for (const key of [...store.keys()]) {
+    if (re.test(key)) store.delete(key);
   }
 }

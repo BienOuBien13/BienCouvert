@@ -151,8 +151,8 @@ export default function PrivacyPolicy({ onBack }: PrivacyPolicyProps) {
             <div className="bg-blue-50 border border-blue-200 rounded-xl p-6 mb-4">
               <h3 className="font-bold text-slate-900 mb-3">🗄️ Infrastructure</h3>
               <ul className="space-y-2 text-slate-700">
-                <li>• <strong>Base de données</strong> : PostgreSQL 16 hébergée sur Microsoft Azure</li>
-                <li>• <strong>Localisation</strong> : Datacenter Azure Europe (conformité RGPD)</li>
+                <li>• <strong>Base de données</strong> : PostgreSQL 16 hébergée sur Neon (Europe)</li>
+                <li>• <strong>Localisation</strong> : Europe — Neon, région EU (conformité RGPD)</li>
                 <li>• <strong>Extension</strong> : pgvector pour stockage des embeddings (768 dimensions)</li>
                 <li>• <strong>Documents</strong> : Stockés en base64 dans la colonne `document_data` (table policies)</li>
               </ul>
@@ -197,11 +197,11 @@ export default function PrivacyPolicy({ onBack }: PrivacyPolicyProps) {
               </div>
 
               <div className="bg-slate-50 rounded-xl p-6">
-                <h3 className="font-bold text-slate-900 mb-2">☁️ Microsoft Azure</h3>
+                <h3 className="font-bold text-slate-900 mb-2">☁️ Vercel / Neon</h3>
                 <p className="text-slate-700">
-                  Hébergement de notre infrastructure (base de données PostgreSQL, serveur backend).<br/>
+                  Hébergement de notre infrastructure (base de données PostgreSQL Neon, front et API Vercel).<br/>
                   <strong>Localisation</strong> : Europe (conformité RGPD)<br/>
-                  <strong>Politique</strong> : <a href="https://privacy.microsoft.com" target="_blank" rel="noopener" className="text-primary-600 underline">privacy.microsoft.com</a>
+                  <strong>Hébergeurs</strong> : Vercel Inc. et Neon, Inc. — base de données hébergée dans l'Union européenne.
                 </p>
               </div>
             </div>

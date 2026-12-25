@@ -61,10 +61,13 @@ function App() {
     if (currentUser) handleLogin(currentUser);
 
     // Détection des routes CGU / confidentialité (accès direct via URL)
+    // P0 (tour du site 25/12) : les liens du site utilisent /conditions-utilisation
+    // et /politique-confidentialite — les accepter comme alias de /cgu et
+    // /confidentialite, sinon l'app affiche la page d'accueil.
     const pathname = window.location.pathname;
-    if (pathname === '/cgu') {
+    if (pathname === '/cgu' || pathname === '/conditions-utilisation') {
       setShowTerms(true);
-    } else if (pathname === '/confidentialite') {
+    } else if (pathname === '/confidentialite' || pathname === '/politique-confidentialite') {
       setShowPrivacy(true);
     }
 

@@ -15,6 +15,17 @@ dotenv.config();
 
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
 let client: any | null = null;
+// P0 + décision Rémi 25/12 : modèle par défaut = le moins cher qui fait le travail.
+// gemini-2.5-flash ne répond plus (404) pour les nouvelles clés AI Studio ;
+// gemini-3.5-flash-lite est testé et fonctionnel (Vision y compris, lot test 25/12).
+// Surcharger avec GEMINI_MODEL=gemini-3.5-flash (non-lite) uniquement si la
+// qualité d'extraction des tableaux s'avère insuffisante (coût ~3×, voir rapport).
+// L'override est appliqué dans trackGeminiClient (utils/geminiMetrics.ts) pour
+// tous les appels via getAiClient(), et directement ici pour les appels locaux.
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+// Embeddings : gemini-embedding-001 confirmé fonctionnel (22/22 pages, 768 dims,
+// lot test 25/12). text-embedding-004 n'apparaît plus dans ListModels.
+export const GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001';
 
 /**
  * Crée et met en cache un client Gemini si la clé est disponible.
@@ -67,7 +78,7 @@ export const summarizePolicy = async (fileBase64: string, mimeType: string): Pro
   }
 
   try {
-    const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'summarizePolicy');
+    const model = ai.getGenerativeModel({ model: GEMINI_MODEL }, 'summarizePolicy');
     const result = await model.generateContent([
       {
         inlineData: {
@@ -118,7 +129,7 @@ Réponds en JSON:
 }`;
       
       const model = ai.getGenerativeModel({ 
-        model: 'gemini-2.5-flash',
+        model: GEMINI_MODEL,
         generationConfig: { responseMimeType: 'application/json' }
       }, 'searchPolicyInfo_rag');
       
@@ -250,11 +261,11 @@ EFFECTUE UNE ANALYSE APPROFONDIE sur 3 axes :
 - Propose des changements de formule (montée/descente) avec gain estimé
 - Identifie les regroupements multi-contrats chez le même assureur (remise fidélité)
 - Suggère des options inutiles à supprimer selon le profil
-- Calcule un gain annuel réaliste basé sur les primes connues
+- Ne chiffre un gain annuel QUE si le montant figure dans les primes connues du document ; sinon estimatedSaving = 0 (ne jamais inventer de montant)
 
 RÈGLES IMPORTANTES :
 - Chaque finding doit être ACTIONNABLE et SPÉCIFIQUE (pas générique)
-- Les estimatedSaving doivent être des nombres réalistes (fourchette 50-2000€/an)
+- INTERDIT d'inventer des montants : aucun gain dans la fourchette 50-2000 €/an ne doit être généré de toutes pièces. Un montant n'est indiqué que s'il est calculable à partir d'une prime figurant dans le document
 - Pour chaque gap, indique si on doit AJOUTER un contrat ou MODIFIER une formule existante
 - Minimum 3 findings, maximum 12
 
@@ -264,7 +275,7 @@ Retourne UNIQUEMENT un tableau JSON valide d'optimisations avec les champs:
 - type: 'duplicate' | 'gap' | 'saving'
 - severity: 'low' | 'medium' | 'high'
 - involvedPolicies: tableau d'IDs (strings) des polices concernées
-- estimatedSaving: gain annuel estimé en euros (nombre entier, 0 si pas applicable)
+- estimatedSaving: gain annuel en euros (nombre entier), calculé uniquement à partir d'une prime du document ; 0 si le montant ne peut pas être établi à partir du document
 - recommendation: action concrète à faire ("Supprimer l'option X du contrat Y", "Ajouter une assurance Z", "Changer la formule de ... vers ...")
 - action: 'remove_duplicate' | 'add_contract' | 'change_formula' | 'remove_option' | 'group_contracts' | 'info'`;
 
@@ -365,7 +376,7 @@ Génère une analyse structurée et realiste. Réponds UNIQUEMENT en JSON valide
   "alternativeFormulas": [
     {
       "name": "Nom formule alternative",
-      "priceVariation": "+X€/mois ou -X€/mois",
+      "priceVariation": null, // Ne jamais inventer de tarif : null si le prix ne figure pas dans le document
       "mainDifference": "Ce que cette formule apporte",
       "recommended": true|false
     }
@@ -550,6 +561,9 @@ function buildFallbackCoverage(formulaName: string, type: string, summary: strin
 // Modèles candidats pour embedding (ordre de préférence)
 // text-embedding-004 et embedding-001 sont sur v1 (stable), les autres sur v1beta
 const EMBEDDING_MODELS: { name: string; version: string }[] = [
+  // P0 : gemini-embedding-001 confirmé fonctionnel pour cette clé (22/22 pages,
+  // 768 dims, lot test 25/12). text-embedding-004 n'apparaît plus dans ListModels
+  // — gardé en repli, il renverra 404 et sera simplement sauté.
   { name: 'gemini-embedding-001',            version: 'v1beta' }, // ✅ confirmé fonctionnel avec la clé AI Studio Free
   { name: 'text-embedding-004',             version: 'v1'     },
   { name: 'text-multilingual-embedding-002', version: 'v1'     },
@@ -569,12 +583,9 @@ async function callEmbedApi(modelName: string, text: string, retries: number, ap
   const url =
     `https://generativelanguage.googleapis.com/${apiVersion}/models/${modelName}:embedContent?key=${GEMINI_KEY}`;
 
-  // Agent TLS : désactive la vérification de cert si NODE_TLS_REJECT_UNAUTHORIZED=0
-  // (nécessaire sur les postes avec proxy Zscaler/corporate SSL inspection)
-  const _nodeHttps = require('https');
-  const _tlsAgent = process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0'
-    ? new _nodeHttps.Agent({ rejectUnauthorized: false })
-    : undefined;
+  // P0 Vercel : vérification TLS toujours active. L'ancien code créait un agent
+  // avec rejectUnauthorized: false quand NODE_TLS_REJECT_UNAUTHORIZED=0
+  // (proxy Zscaler local) — faille MITM, à ne jamais définir en production.
 
   let response: any;
   try {
@@ -585,7 +596,6 @@ async function callEmbedApi(modelName: string, text: string, retries: number, ap
         content: { parts: [{ text: text.slice(0, 8192) }] },
         outputDimensionality: 768,
       }),
-      ...(_tlsAgent ? { agent: _tlsAgent } : {})
     });
   } catch (err: any) {
     console.error(`callEmbedApi network error [${modelName}]:`, err.message);
@@ -2394,7 +2404,7 @@ export const generateShareableReport = async (policies: Policy[], findings: any[
   Ton texte doit être engageant et positif.`;
 
   try {
-    const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'generateShareableReport');
+    const model = ai.getGenerativeModel({ model: GEMINI_MODEL }, 'generateShareableReport');
     const result = await model.generateContent([prompt]);
     const response = await result.response;
     return response.text().trim() || "J'ai fait mon bilan AssurClair !";
@@ -2552,7 +2562,7 @@ Règles :
 `;
 
   try {
-    const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'analyzeClaim');
+    const model = ai.getGenerativeModel({ model: GEMINI_MODEL }, 'analyzeClaim');
     const result = await model.generateContent([prompt]);
     const text = (await result.response).text().trim();
     const cleaned = text.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -2641,7 +2651,7 @@ Rédige une lettre formelle complète (courrier postal), prête à envoyer. Incl
 Réponds en JSON : {"letter": "...", "emailSubject": "..."} — texte plain (pas de markdown dans la lettre).`;
 
   try {
-    const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'generateClaimLetter');
+    const model = ai.getGenerativeModel({ model: GEMINI_MODEL }, 'generateClaimLetter');
     const result = await model.generateContent([prompt]);
     const text = (await result.response).text().trim();
     const cleaned = text.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -2709,7 +2719,7 @@ Règles :
   const fullPrompt = `${systemPrompt}\n\nHistorique :\n${historyText}\n\nUtilisateur: ${userMessage}\nAssistant:`;
 
   try {
-    const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'chatClaim');
+    const model = ai.getGenerativeModel({ model: GEMINI_MODEL }, 'chatClaim');
     const result = await model.generateContent([fullPrompt]);
     const text = (await result.response).text().trim();
     return text || 'Désolé, je n\'ai pas pu générer une réponse. Veuillez réessayer.';

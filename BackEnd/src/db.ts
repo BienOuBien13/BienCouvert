@@ -9,22 +9,35 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-// Configuration du pool de connexions PostgreSQL
-const pool = new Pool({
-  host: process.env.POSTGRES_HOST || 'localhost',
-  port: parseInt(process.env.POSTGRES_PORT || '5432'),
-  database: process.env.POSTGRES_DB || 'assurclair',
-  user: process.env.POSTGRES_USER || 'postgres',
-  password: process.env.POSTGRES_PASSWORD,
-  max: 10,                          // Nombre maximum de clients dans le pool
-  idleTimeoutMillis: 300000,        // 5 min avant de fermer une connexion inactive
-  connectionTimeoutMillis: 15000,   // Timeout pour établir une connexion
-  statement_timeout: 600000,        // 10 min max par requête (pour vectorisation longue)
-  // 🔒 Connexion SSL/TLS pour chiffrer les communications avec PostgreSQL (RGPD + Cybersécu)
-  ssl: process.env.NODE_ENV === 'production' || process.env.POSTGRES_SSL === 'true'
-    ? { rejectUnauthorized: false }  // En production Azure, accepter les certificats auto-signés
-    : false                          // En développement local, pas de SSL
-});
+// P0 Vercel : une seule convention — DATABASE_URL (chaîne poolée Neon / PgBouncer,
+// obligatoire en serverless : les fonctions multiplient les connexions).
+// Pool réduit : 1–2 connexions par instance (PG_POOL_MAX), timeouts courts.
+// Les anciennes variables POSTGRES_* restent supportées en repli local.
+// SSL : certificats vérifiés (Neon a des certificats valides — l'ancien
+// `rejectUnauthorized: false` venait des certificats auto-signés Azure).
+const pool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: parseInt(process.env.PG_POOL_MAX || '2', 10),
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+      statement_timeout: 120000, // 2 min max (fonctions Vercel ≤ 60 s en Hobby)
+      ssl: { rejectUnauthorized: true },
+    })
+  : new Pool({
+      host: process.env.POSTGRES_HOST || 'localhost',
+      port: parseInt(process.env.POSTGRES_PORT || '5432'),
+      database: process.env.POSTGRES_DB || 'assurclair',
+      user: process.env.POSTGRES_USER || 'postgres',
+      password: process.env.POSTGRES_PASSWORD,
+      max: 2,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+      statement_timeout: 120000,
+      ssl: process.env.NODE_ENV === 'production' || process.env.POSTGRES_SSL === 'true'
+        ? { rejectUnauthorized: true }
+        : false,
+    });
 
 // Gestion des erreurs du pool - NE PAS appeler process.exit() ici :
 // une erreur de pool (connexion perdue, DB en recovery) est récupérable.
@@ -53,7 +66,8 @@ function testConnection(retries = 5, delayMs = 3000): void {
       return;
     }
     console.log('✅ Connexion PostgreSQL établie');
-    console.log(`   📍 Base: ${process.env.POSTGRES_DB}@${process.env.POSTGRES_HOST}:${process.env.POSTGRES_PORT}`);
+    // Ne jamais logger la DATABASE_URL (elle contient le mot de passe).
+    console.log(`   📍 Base: ${process.env.DATABASE_URL ? 'DATABASE_URL (Neon poolée)' : `${process.env.POSTGRES_DB}@${process.env.POSTGRES_HOST}:${process.env.POSTGRES_PORT}`}`);
     release();
   });
 }

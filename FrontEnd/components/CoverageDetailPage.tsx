@@ -20,7 +20,7 @@ export interface CoverageItem {
 
 export interface AlternativeFormula {
   name: string;
-  priceVariation: string;   // ex: "+15€/mois", "-8€/mois"
+  priceVariation?: string | null;   // ex: "+15€/mois", "-8€/mois" — null si le tarif ne figure pas dans le document (ne jamais inventer de prix)
   mainDifference: string;   // ex: "Inclut bris de glace + véhicule de remplacement"
   recommended?: boolean;
 }

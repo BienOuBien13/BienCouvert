@@ -228,7 +228,7 @@ export default function TokenStatsPanel() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <KpiCard icon={<Zap className="w-5 h-5 text-violet-600" />} label="Appels API" value={stats.totalCalls.toLocaleString('fr-FR')} sub="total" />
             <KpiCard icon={<TrendingUp className="w-5 h-5 text-blue-600" />} label="Tokens totaux" value={fmtTokens(totalTokens)} sub={`↑ ${fmtTokens(stats.totalInputTokens)} in · ↓ ${fmtTokens(stats.totalOutputTokens)} out`} />
-            <KpiCard icon={<Euro className="w-5 h-5 text-emerald-600" />} label="Coût estimé" value={fmtCost(stats.estimatedCostEur)} sub="gemini-2.5-flash (tarifs Mars 2026)" />
+            <KpiCard icon={<Euro className="w-5 h-5 text-emerald-600" />} label="Coût estimé" value={fmtCost(stats.estimatedCostEur)} sub="gemini-3.5-flash-lite (tarifs Déc. 2026)" />
             <KpiCard
               icon={stats.budgetAlert
                 ? <AlertTriangle className="w-5 h-5 text-red-500" />
@@ -355,7 +355,7 @@ export default function TokenStatsPanel() {
               </table>
             </div>
             <p className="text-xs text-slate-400 mt-2">
-              * Coûts estimatifs gemini-2.5-flash : 0,075 $/M tokens input · 0,30 $/M tokens output (taux mars 2026, taux de change 1 USD = 0,92 EUR). Non contractuels.
+              * Coûts estimatifs gemini-3.5-flash-lite : 0,30 $/M tokens input · 2,50 $/M tokens output (tarifs déc. 2026, taux de change 1 USD = 0,92 EUR). Non contractuels.
             </p>
           </div>
         </div>

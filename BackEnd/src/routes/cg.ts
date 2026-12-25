@@ -11,9 +11,10 @@ import path from 'path';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { query } from '../db';
 import pool from '../db';
-import { generateEmbedding as generateEmbeddingCentral } from '../services/geminiService';
+import { generateEmbedding as generateEmbeddingCentral, GEMINI_MODEL } from '../services/geminiService';
 import { vectorizeUserCgByPages, vectorizeCgByPages } from '../services/pageVectorizationService';
 import { authMiddleware, adminMiddleware } from '../middleware/auth';
+import { blockOnVercel } from '../utils/vercelGuards';
 // pdf-parse : extraction texte locale (0 token Gemini output)
 const pdfParse = require('pdf-parse');
 
@@ -46,7 +47,8 @@ async function savePdfToDisk(buffer: Buffer, subDir: string, filename: string): 
 // Configuration multer pour l'upload de fichiers PDF
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max
+  // P0 Vercel : requêtes limitées à 4,5 Mo en Hobby (la validation MIME existe déjà).
+  limits: { fileSize: 4 * 1024 * 1024 }, // 4MB max
   fileFilter: (req, file, cb) => {
     if (file.mimetype === 'application/pdf') {
       cb(null, true);
@@ -715,7 +717,7 @@ async function extractTextFromPdf(base64Pdf: string): Promise<string> {
   }
 
   // Fallback Gemini (uniquement pour PDFs scannés / Image-only)
-  const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+  const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
   const result = await model.generateContent([
     { inlineData: { mimeType: 'application/pdf', data: base64Pdf } },
     { text: 'Extract all text from this PDF document. Return only the raw text content without any formatting or explanations.' }
@@ -725,7 +727,7 @@ async function extractTextFromPdf(base64Pdf: string): Promise<string> {
 
 async function extractEnrichedMetadata(text: string, insuranceTypeName: string): Promise<any> {
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
     
     const prompt = `Tu es un expert en assurance. Analyse ce document de conditions générales d'assurance ${insuranceTypeName}.
 
@@ -786,6 +788,12 @@ Réponds UNIQUEMENT avec le JSON, sans aucun texte avant ou après.`;
 router.get('/files/central/:id', authMiddleware, async (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id);
+    // P0 Vercel : pas de disque persistant — les PDF ne sont plus servis depuis
+    // le disque. 501 tant que le stockage objet (Neon Object Storage) n'est
+    // pas branché ; l'ingestion locale reste la seule source.
+    return res.status(501).json({ error: 'Fichier non disponible sur Vercel (stockage objet non branché)' });
+    // Code ci-dessous mort (retour 501 ci-dessus) — à supprimer quand le
+    // stockage objet sera branché.
     if (isNaN(id)) return res.status(400).json({ error: 'ID invalide' });
 
     const result = await query(
@@ -816,6 +824,10 @@ router.get('/files/central/:id', authMiddleware, async (req: Request, res: Respo
 router.get('/files/user/:id', authMiddleware, async (req: any, res: Response) => {
   try {
     const id = parseInt(req.params.id);
+    // P0 Vercel : même remarque que /files/central/:id (pas de disque persistant).
+    return res.status(501).json({ error: 'Fichier non disponible sur Vercel (stockage objet non branché)' });
+    // Code ci-dessous mort (retour 501 ci-dessus) — à supprimer quand le
+    // stockage objet sera branché.
     if (isNaN(id)) return res.status(400).json({ error: 'ID invalide' });
 
     const result = await query(

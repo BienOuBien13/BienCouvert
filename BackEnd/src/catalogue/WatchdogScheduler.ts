@@ -23,7 +23,8 @@ const TWELVE_HOURS = 12 * 60 * 60 * 1000;
 
 // ─── Tâche de vérification (documents indexés) ───────────────────────────────
 
-async function runCheckTask(): Promise<void> {
+// P0 Vercel : exportée pour le cron quotidien (POST /api/admin/watchdog-check).
+export async function runCheckTask(): Promise<void> {
   if (running) return;
   running = true;
   try {
@@ -102,6 +103,13 @@ async function notifyDiscovered(entries: string[]): Promise<void> {
 // ─── Démarrage / Arrêt ───────────────────────────────────────────────────────
 
 export async function startWatchdog(): Promise<void> {
+  // P0 Vercel : pas de setInterval en serverless. Le watchdog est désactivé ;
+  // le contrôle est déclenché par le cron Vercel quotidien
+  // (POST /api/admin/watchdog-check, CRON_SECRET requis).
+  if (process.env.VERCEL === '1') {
+    console.log('[WatchdogScheduler] désactivé sur Vercel — utiliser le cron quotidien');
+    return;
+  }
   console.log('[WatchdogScheduler] Démarrage du watchdog catalogue');
 
   // Sync matrice au démarrage

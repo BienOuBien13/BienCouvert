@@ -20,8 +20,20 @@ const db_1 = require("../db");
 //   tokens d'accès sont des JWT signés avec `JWT_SECRET`.
 // -----------------------------------------------------------------------------
 const router = (0, express_1.Router)();
-// Clé secrète pour signer les tokens JWT (à configurer via variable d'environnement en production)
-const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret';
+// P0 Vercel : aucun secret par défaut. 'dev_secret' permettait à quiconque de
+// signer des JWT valides. Le démarrage refuse de tourner sans JWT_SECRET
+// (contrôle redondant avec src/index.ts, qui quitte si la variable manque).
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+    throw new Error('JWT_SECRET manquant — définir la variable d\'environnement JWT_SECRET');
+}
+// Durée de vie des JWT : 24 h (audit prod : 7 j trop long).
+// Renouvellement via POST /api/auth/renew.
+const JWT_EXPIRES_IN = '24h';
+const JWT_COOKIE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Cookie sameSite : 'lax' suffit quand front et API sont sur le même site
+// (biencouvert.fr + api.biencouvert.fr). Surcharger avec COOKIE_SAMESITE=lax|strict|none.
+const COOKIE_SAMESITE = process.env.COOKIE_SAMESITE || 'lax';
 // 🔒 Rate limiter strict réservé aux routes d'authentification (login / register uniquement)
 // Les routes protégées comme PUT /me ou GET /me ne sont PAS limitées
 const authLimiter = (0, express_rate_limit_1.default)({
@@ -38,7 +50,7 @@ const authLimiter = (0, express_rate_limit_1.default)({
  * @returns Token JWT signé
  */
 function signToken(user) {
-    return jsonwebtoken_1.default.sign({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, isAdmin: user.isAdmin || false, isPartner: user.isPartner || false }, JWT_SECRET, { expiresIn: '7d' });
+    return jsonwebtoken_1.default.sign({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, isAdmin: user.isAdmin || false, isPartner: user.isPartner || false }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 }
 /**
  * Middleware d'authentification qui vérifie la validité du token JWT.
@@ -178,8 +190,8 @@ router.post('/register', authLimiter, [
         res.cookie('token', token, {
             httpOnly: true, // Inaccessible depuis JavaScript (protection XSS)
             secure: process.env.NODE_ENV === 'production', // HTTPS uniquement en production
-            sameSite: 'strict', // Protection CSRF
-            maxAge: 7 * 24 * 60 * 60 * 1000, // 7 jours
+            sameSite: COOKIE_SAMESITE,
+            maxAge: JWT_COOKIE_MAX_AGE_MS,
             path: '/'
         });
         res.json({
@@ -262,8 +274,8 @@ router.post('/login', authLimiter, [
         res.cookie('token', token, {
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production',
-            sameSite: 'strict',
-            maxAge: 7 * 24 * 60 * 60 * 1000,
+            sameSite: COOKIE_SAMESITE,
+            maxAge: JWT_COOKIE_MAX_AGE_MS,
             path: '/'
         });
         res.json({
@@ -305,7 +317,7 @@ router.post('/logout', authMiddleware, async (req, res) => {
     res.clearCookie('token', {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
-        sameSite: 'strict',
+        sameSite: COOKIE_SAMESITE,
         path: '/'
     });
     res.json({ ok: true, message: 'Logged out successfully' });
@@ -450,6 +462,7 @@ router.get('/me', authMiddleware, async (req, res) => {
                 lastName: u.lastName,
                 profile: u.profile || {},
                 isAdmin: u.isAdmin || false,
+                isPartner: u.isPartner || false,
                 geminiAiConsent: u.geminiAiConsent || false
             }
         });
@@ -477,7 +490,9 @@ router.put('/me', authMiddleware, async (req, res) => {
             return res.status(404).json({ message: 'User not found' });
         }
         console.log('👤 Current user:', { id: user.id, firstName: user.firstName, lastName: user.lastName, email: user.email });
-        const { firstName, lastName, email, password, profile, geminiAiConsent } = req.body;
+        // Accepte les deux formats : { firstName, ... } (flat) et { user: { firstName, ... } } (wrapped)
+        const body = req.body?.user ?? req.body;
+        const { firstName, lastName, email, password, profile, geminiAiConsent } = body;
         // Mise Ã  jour des champs fournis (ne modifie que les champs prÃ©sents dans la requÃªte)
         // â ️ L'email est une clÃ© unique et ne peut pas Ãªtre modifiÃ© aprÃ¨s crÃ©ation du compte
         if (firstName !== undefined) {
@@ -527,7 +542,7 @@ router.put('/me', authMiddleware, async (req, res) => {
             return res.status(500).json({ message: 'Failed to retrieve updated user' });
         }
         console.log('â Updated user retrieved:', { id: updatedUser.id, firstName: updatedUser.firstName, lastName: updatedUser.lastName, email: updatedUser.email });
-        // Retourne les donnÃ©es mises Ã  jour (sans le mot de passe) avec la structure attendue
+        // Retourne les données mises à jour (sans le mot de passe) avec la structure attendue
         res.json({
             user: {
                 id: updatedUser.id,
@@ -536,6 +551,7 @@ router.put('/me', authMiddleware, async (req, res) => {
                 lastName: updatedUser.lastName,
                 profile: updatedUser.profile,
                 isAdmin: updatedUser.isAdmin || false,
+                isPartner: updatedUser.isPartner || false,
                 geminiAiConsent: updatedUser.geminiAiConsent || false
             }
         });
@@ -563,8 +579,8 @@ router.post('/renew', authMiddleware, async (req, res) => {
         res.cookie('token', newToken, {
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production',
-            sameSite: 'strict',
-            maxAge: 7 * 24 * 60 * 60 * 1000,
+            sameSite: COOKIE_SAMESITE,
+            maxAge: JWT_COOKIE_MAX_AGE_MS,
             path: '/'
         });
         res.json({
@@ -596,6 +612,44 @@ router.get('/me/analysis-profile', authMiddleware, async (req, res) => {
     }
     catch (err) {
         console.error('GET /me/analysis-profile error:', err);
+        res.status(500).json({ message: 'Server error' });
+    }
+});
+/**
+ * Route GET /api/auth/me/profile-status (protégée)
+ * Indique au frontend si le profil utilisateur est suffisamment complet
+ * pour permettre à l'AdvisorAgent de fournir des recommandations personnalisées.
+ *
+ * Champs obligatoires pour considérer le profil "complet" :
+ *   - adultsCount, childrenCount (composition foyer)
+ *   - housingStatus (propriétaire/locataire/bailleur)
+ *
+ * Permet au frontend d'afficher un onboarding (modal/banner) si incomplet.
+ */
+router.get('/me/profile-status', authMiddleware, async (req, res) => {
+    try {
+        const profile = await storage_1.storage.readAnalysisProfile(parseInt(req.user.id));
+        const isComplete = !!(profile &&
+            profile.adultsCount !== undefined && profile.adultsCount !== null &&
+            profile.childrenCount !== undefined && profile.childrenCount !== null &&
+            profile.housingStatus);
+        // Pourcentage de complétion (utile pour barre de progression UI)
+        const requiredFields = ['adultsCount', 'childrenCount', 'housingStatus', 'vehiclesCount', 'professionalCategory'];
+        const filled = profile ? requiredFields.filter(k => {
+            const v = profile[k];
+            return v !== undefined && v !== null && v !== '';
+        }).length : 0;
+        res.json({
+            complete: isComplete,
+            completionPercent: Math.round((filled / requiredFields.length) * 100),
+            missingFields: profile ? requiredFields.filter(k => {
+                const v = profile[k];
+                return v === undefined || v === null || v === '';
+            }) : requiredFields,
+        });
+    }
+    catch (err) {
+        console.error('GET /me/profile-status error:', err);
         res.status(500).json({ message: 'Server error' });
     }
 });

@@ -67,7 +67,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 // Charger les variables d'environnement
-dotenv.config({ path: path.join(__dirname, '.env.production') });
+// P0 : le script tourne EN LOCAL (jamais sur Vercel). Variables lues dans
+// .env.local (jamais commité) — DATABASE_URL poolée Neon, GEMINI_API_KEY.
+dotenv.config({ path: path.join(__dirname, '.env.local') });
 
 // Configuration des logs
 const LOG_FILE = path.join(__dirname, 'bulk-upload-pages.log');
@@ -78,13 +80,13 @@ function log(message) {
   fs.appendFileSync(LOG_FILE, logMessage);
 }
 
-// Désactiver la vérification SSL pour Zscaler
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+// P0 : la ligne NODE_TLS_REJECT_UNAUTHORIZED='0' est supprimée —
+// elle désactivait la vérification TLS (faille MITM) pour toute l'exécution.
 
 // Configuration PostgreSQL
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: { rejectUnauthorized: true },
   connectionTimeoutMillis: 30000,
   idleTimeoutMillis: 30000
 });
@@ -135,19 +137,21 @@ async function waitForDbReady() {
 }
 
 // Chemins
-const EXCEL_FILE = process.platform === 'win32' 
-  ? 'C:\\biencouvert\\liste_pdf.xlsx' 
-  : '/home/VMRemi19821982/AssurClair/liste_pdf.xlsx';
-const PDF_FOLDER = process.platform === 'win32' 
-  ? 'C:\\biencouvert\\cdg' 
-  : '/home/VMRemi19821982/AssurClair/pdfs';
+// P0 : chemins paramétrables (les chemins VM Azure / C:\biencouvert n'existent
+// plus). Ex. : EXCEL_FILE=../../liste_pdf_maj_2026-12-25.xlsx
+const EXCEL_FILE = process.env.EXCEL_FILE || (process.platform === 'win32'
+  ? 'C:\\biencouvert\\liste_pdf.xlsx'
+  : '/home/VMRemi19821982/AssurClair/liste_pdf.xlsx');
+const PDF_FOLDER = process.env.PDF_FOLDER || (process.platform === 'win32'
+  ? 'C:\\biencouvert\\cdg'
+  : '/home/VMRemi19821982/AssurClair/pdfs');
 
 // Répertoire de stockage centralisé des PDFs (configuré via PDF_STORAGE_DIR)
 // Linux fallback : ~/AssurClair/pdf-storage (toujours accessible, ne nécessite pas mkdir sudo)
 const PDF_STORAGE_DIR = process.env.PDF_STORAGE_DIR
   || (process.platform === 'win32'
     ? 'C:\\biencouvert\\pdf-storage'
-    : path.join(process.env.HOME || '/home/VMRemi19821982', 'AssurClair', 'pdf-storage'));
+    : path.join(process.env.HOME || process.env.USERPROFILE || '/home/VMRemi19821982', 'AssurClair', 'pdf-storage'));
 
 /**
  * Extrait le texte complet d'un PDF localement via pdfjs-dist (0 token Gemini).

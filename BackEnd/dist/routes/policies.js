@@ -46,6 +46,7 @@ const db_1 = require("../db");
 const db_2 = __importDefault(require("../db"));
 const pageVectorizationService_1 = require("../services/pageVectorizationService");
 const auth_1 = require("../middleware/auth");
+const vercelGuards_1 = require("../utils/vercelGuards");
 // -----------------------------------------------------------------------------
 // Routes /policies
 // - Gestion des polices/contrats : création, lecture, mise à jour, suppression.
@@ -54,7 +55,8 @@ const auth_1 = require("../middleware/auth");
 // -----------------------------------------------------------------------------
 const upload = (0, multer_1.default)({
     storage: multer_1.default.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max
+    // P0 Vercel : requêtes limitées à 4,5 Mo en Hobby (la validation MIME existe déjà).
+    limits: { fileSize: 4 * 1024 * 1024 }, // 4 MB max
     fileFilter: (_req, file, cb) => {
         if (file.mimetype === 'application/pdf') {
             cb(null, true);
@@ -169,6 +171,9 @@ router.post('/', auth_1.authMiddleware, upload.single('file'), async (req, res) 
  */
 router.put('/:id', auth_1.authMiddleware, upload.single('file'), async (req, res) => {
     try {
+        (0, vercelGuards_1.blockOnVercel)(res);
+        if (res.headersSent)
+            return; // P0 : upload + vectorisation hors Vercel
         const id = parseInt(req.params.id, 10);
         if (isNaN(id))
             return res.status(400).json({ message: 'Invalid policy id' });
@@ -431,8 +436,9 @@ router.delete('/:id', auth_1.authMiddleware, async (req, res) => {
  * Route POST /api/policies/search
  * Recherche d'informations sur une police via le service d'IA externe.
  * Utilisé pour trouver des détails sur un produit d'assurance en ligne.
+ * 🔒 Auth requise : prévient l'abus de l'API Gemini (coûts).
  */
-router.post('/search', async (req, res) => {
+router.post('/search', auth_1.authMiddleware, async (req, res) => {
     const { provider, type, name } = req.body;
     try {
         const result = await (0, geminiService_1.searchPolicyInfo)(provider, type, name);
@@ -446,8 +452,9 @@ router.post('/search', async (req, res) => {
  * Route POST /api/policies/summarize
  * Génération d'un résumé pour un document (PDF, image, etc.) via l'IA.
  * Utilisé pour prévisualiser le contenu d'un document avant de créer la police.
+ * 🔒 Auth requise : prévient l'abus de l'API Gemini (coûts).
  */
-router.post('/summarize', async (req, res) => {
+router.post('/summarize', auth_1.authMiddleware, async (req, res) => {
     const { fileBase64, mimeType } = req.body;
     if (!fileBase64 || !mimeType)
         return res.status(400).json({ message: 'Missing fileBase64 or mimeType' });
@@ -464,14 +471,21 @@ router.post('/summarize', async (req, res) => {
  * Route POST /api/policies/detect-duplicates
  * Détection des doublons potentiels entre plusieurs polices d'assurance.
  * Analyse les polices fournies et identifie les couvertures redondantes.
+ * 🔒 Auth requise : utilise Gemini + filtre les polices par utilisateur.
  */
-router.post('/detect-duplicates', async (req, res) => {
-    const policies = req.body.policies || [];
+router.post('/detect-duplicates', auth_1.authMiddleware, async (req, res) => {
     try {
+        // Sécurité IDOR : ne considérer que les polices appartenant au user (ou toutes si admin)
+        const requestedIds = (req.body.policies || [])
+            .map((p) => parseInt(p.id))
+            .filter((id) => !isNaN(id));
+        const ownedPolicies = await storage_1.storage.readPolicies(req.user.id);
+        const policies = ownedPolicies.filter((p) => requestedIds.includes(parseInt(p.id)));
         const findings = await (0, geminiService_1.detectDuplicates)(policies);
         res.json(findings);
     }
     catch (e) {
+        console.error('detect-duplicates error:', e);
         res.status(500).json({ message: 'Error detecting duplicates' });
     }
 });
@@ -487,7 +501,7 @@ router.post('/detect-duplicates', async (req, res) => {
  * Supporte les query params : ?type=auto, ?insurer=AXA
  * Les types sont normalisés en minuscules (auto, habitation, bancaire, etc.)
  */
-router.get('/central-cg', async (req, res) => {
+router.get('/central-cg', auth_1.authMiddleware, async (req, res) => {
     try {
         const entries = await storage_1.storage.readCentralCg();
         // Filtrage optionnel par type et/ou assureur
@@ -514,6 +528,9 @@ router.get('/central-cg', async (req, res) => {
  */
 router.post('/central-cg', auth_1.authMiddleware, auth_1.adminMiddleware, async (req, res) => {
     try {
+        (0, vercelGuards_1.blockOnVercel)(res);
+        if (res.headersSent)
+            return;
         console.log('📥 Réception POST /central-cg, body:', JSON.stringify({ ...req.body, pdfData: req.body.pdfData ? '[PDF DATA]' : undefined }, null, 2));
         // Extraction des champs
         const { insurerCode, productName, insuranceTypeCode, insuranceSubTypeCode, documentTypeCode, version, type, detail, url, targetFilename, pdfData, metadata } = req.body;
@@ -625,7 +642,7 @@ router.post('/central-cg', auth_1.authMiddleware, auth_1.adminMiddleware, async 
  * Retourne le statut de vectorisation d'une CG (pending/processing/done/failed/partial).
  * Permet au frontend de suivre la progression de l'indexation en temps réel.
  */
-router.get('/central-cg/:id/vectorization-status', async (req, res) => {
+router.get('/central-cg/:id/vectorization-status', auth_1.authMiddleware, async (req, res) => {
     try {
         const id = parseInt(req.params.id);
         if (isNaN(id))
@@ -670,7 +687,7 @@ router.get('/central-cg/:id/vectorization-status', async (req, res) => {
  * Relance la vectorisation d'un CG central existant (utile si le PDF était absent lors de la création).
  * Utilise le pdf_base64 ou pdf_file_path déjà stocké en DB.
  */
-router.post('/central-cg/:id/reprocess', async (req, res) => {
+router.post('/central-cg/:id/reprocess', auth_1.authMiddleware, auth_1.adminMiddleware, async (req, res) => {
     try {
         const id = parseInt(req.params.id);
         if (isNaN(id))
@@ -754,7 +771,7 @@ router.post('/central-cg/:id/reprocess', async (req, res) => {
  * Route POST /api/policies/central-cg/:id/stop-vectorization
  * Arrête proprement une vectorisation en cours pour un CG donné.
  */
-router.post('/central-cg/:id/stop-vectorization', async (req, res) => {
+router.post('/central-cg/:id/stop-vectorization', auth_1.authMiddleware, auth_1.adminMiddleware, async (req, res) => {
     const id = parseInt(req.params.id);
     if (isNaN(id))
         return res.status(400).json({ message: 'Invalid id' });
@@ -765,9 +782,9 @@ router.post('/central-cg/:id/stop-vectorization', async (req, res) => {
 /**
  * Route DELETE /api/policies/central-cg/:id
  * Suppression d'une entrée du référentiel central par son ID.
- * Accès restreint aux administrateurs.
+ * 🔒 Accès restreint aux administrateurs (auth + admin requis).
  */
-router.delete('/central-cg/:id', async (req, res) => {
+router.delete('/central-cg/:id', auth_1.authMiddleware, auth_1.adminMiddleware, async (req, res) => {
     try {
         const id = parseInt(req.params.id);
         await storage_1.storage.deleteCentralCgEntry(id);
@@ -784,7 +801,7 @@ router.delete('/central-cg/:id', async (req, res) => {
  * Utilisé pour vérifier si une CG existe déjà avant d'uploader un document.
  * Retourne null si aucune correspondance n'est trouvée.
  */
-router.get('/central-cg/search', async (req, res) => {
+router.get('/central-cg/search', auth_1.authMiddleware, async (req, res) => {
     try {
         const { provider, name, type } = req.query;
         // Vérification des paramètres requis

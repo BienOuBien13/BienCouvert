@@ -28,6 +28,9 @@ import { runControlCheck } from '../services/controlCheckService';
 import { query } from '../db';
 import { authMiddleware, adminMiddleware } from '../middleware/auth';
 import { getTokenStats, resetTokenStats, setBudgetThreshold, getBudgetThreshold, getTokenHistory } from '../utils/geminiMetrics';
+import { blockOnVercel } from '../utils/vercelGuards';
+import { purgeExpiredTokens } from '../services/dbInitService';
+import { runCheckTask } from '../catalogue/WatchdogScheduler';
 import {
   runIngestion,
   requestStopIngestion,
@@ -166,6 +169,8 @@ router.get('/control-check/summary', authMiddleware, adminMiddleware, async (_re
 // POST /api/admin/token-stats/reset — remise à zéro des compteurs
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/token-stats', authMiddleware, adminMiddleware, (_req, res) => {
+  // P0 Vercel : compteurs en mémoire, remis à zéro à chaque instance serverless.
+  // Valeurs indicatives uniquement — les compteurs fiables sont ceux de Google AI Studio.
   res.json(getTokenStats());
 });
 
@@ -329,6 +334,7 @@ router.put('/cg-ingestion/insurer-patterns', authMiddleware, adminMiddleware, as
 // Body: { scope?, insurers?, insurance_types?, max_docs_per_combo?, confidence_threshold? }
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/cg-ingestion/run', authMiddleware, adminMiddleware, async (req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   if (getCurrentRunId()) {
     return res.status(409).json({
       message: 'Un pipeline est déjà en cours',
@@ -356,6 +362,7 @@ router.post('/cg-ingestion/run', authMiddleware, adminMiddleware, async (req: an
 // Demande l'arrêt graceful du pipeline en cours
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/cg-ingestion/stop', authMiddleware, adminMiddleware, (_req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   const runId = getCurrentRunId();
   if (!runId) return res.json({ ok: false, message: 'Aucun pipeline en cours' });
   requestStopIngestion();
@@ -495,6 +502,7 @@ router.get('/catalogue/entry/:id', authMiddleware, adminMiddleware, async (req: 
 // Synchronise la matrice (ajoute les nouvelles combinaisons assureur×type)
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/catalogue/sync', authMiddleware, adminMiddleware, async (_req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   try {
     const inserted = await syncMatrix();
     res.json({ ok: true, inserted });
@@ -510,6 +518,7 @@ router.post('/catalogue/sync', authMiddleware, adminMiddleware, async (_req: any
 // Body: { limit? } — par défaut 20
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/catalogue/discover', authMiddleware, adminMiddleware, async (req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   const limit = Math.min(parseInt(String(req.body?.limit ?? 20), 10) || 20, 50);
   res.json({ ok: true, message: `Découverte lancée (max ${limit} entrées)` });
   discoverBatch(limit).catch(e => console.error('[catalogue/discover]', e.message));
@@ -521,6 +530,7 @@ router.post('/catalogue/discover', authMiddleware, adminMiddleware, async (req: 
 // Body: { limit? } — par défaut 20
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/catalogue/check', authMiddleware, adminMiddleware, async (req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   const limit = Math.min(parseInt(String(req.body?.limit ?? 20), 10) || 20, 50);
   res.json({ ok: true, message: `Vérification lancée (max ${limit} entrées)` });
   checkBatch(limit).catch(e => console.error('[catalogue/check]', e.message));
@@ -531,6 +541,7 @@ router.post('/catalogue/check', authMiddleware, adminMiddleware, async (req: any
 // Lance l'ingestion d'une entrée catalogue spécifique (via CatalogueIngestionService)
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/catalogue/ingest/:id', authMiddleware, adminMiddleware, async (req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   const id = parseInt(req.params.id, 10);
   if (isNaN(id)) return res.status(400).json({ message: 'ID invalide' });
 
@@ -555,6 +566,7 @@ router.get('/catalogue/watchdog', authMiddleware, adminMiddleware, (_req: any, r
 });
 
 router.post('/catalogue/watchdog/start', authMiddleware, adminMiddleware, async (_req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   if (isWatchdogRunning()) return res.json({ ok: false, message: 'Watchdog déjà actif' });
   try {
     await startWatchdog();
@@ -565,6 +577,7 @@ router.post('/catalogue/watchdog/start', authMiddleware, adminMiddleware, async 
 });
 
 router.post('/catalogue/watchdog/stop', authMiddleware, adminMiddleware, (_req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   stopWatchdog();
   res.json({ ok: true, message: 'Veille automatique arrêtée' });
 });
@@ -682,6 +695,7 @@ router.delete('/catalogue/entry/:id/url', authMiddleware, adminMiddleware, async
 // Body: { catalogue_ids: number[] }
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/catalogue/smart-ingest', authMiddleware, adminMiddleware, async (req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   const catalogue_ids: number[] = req.body?.catalogue_ids;
   if (!Array.isArray(catalogue_ids) || catalogue_ids.length === 0) {
     return res.status(400).json({ message: 'catalogue_ids requis (tableau non vide)' });
@@ -748,6 +762,34 @@ router.get('/catalogue/job/:job_id', authMiddleware, adminMiddleware, (req: any,
   const job   = getJobStatus(jobId);
   if (!job) return res.status(404).json({ message: 'Job non trouvé (peut-être expiré)' });
   res.json(job);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Cron Vercel (remplace les setInterval — voir catalogue/WatchdogScheduler.ts).
+// Protégées par CRON_SECRET : Vercel ajoute automatiquement le header
+// Authorization: Bearer <CRON_SECRET> à ses appels cron quand la variable
+// CRON_SECRET est définie dans le projet.
+// ─────────────────────────────────────────────────────────────────────────────
+router.post('/purge-tokens', async (req: any, res: any) => {
+  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return res.status(401).json({ error: 'Non autorisé' });
+  try {
+    await purgeExpiredTokens();
+    res.json({ ok: true });
+  } catch (err: any) {
+    console.error('[admin/purge-tokens]', err.message);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/watchdog-check', async (req: any, res: any) => {
+  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return res.status(401).json({ error: 'Non autorisé' });
+  try {
+    await runCheckTask();
+    res.json({ ok: true });
+  } catch (err: any) {
+    console.error('[admin/watchdog-check]', err.message);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
 });
 
 export default router;

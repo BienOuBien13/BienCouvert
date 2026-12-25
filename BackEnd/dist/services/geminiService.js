@@ -3,12 +3,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.chatClaim = exports.generateClaimLetter = exports.analyzeClaim = exports.generateShareableReport = exports.indexCgDocument = exports.parsePoliciesFromText = exports.sendMessageToAssistantStream = exports.sendMessageToAssistant = exports.chunkText = exports.generateEmbedding = exports.getCoverageAnalysis = exports.detectDuplicates = exports.searchPolicyInfo = exports.summarizePolicy = void 0;
+exports.chatClaim = exports.generateClaimLetter = exports.analyzeClaim = exports.generateShareableReport = exports.indexCgDocument = exports.parsePoliciesFromText = exports.sendMessageToAssistantStream = exports.sendMessageToAssistant = exports.chunkText = exports.generateEmbedding = exports.getCoverageAnalysis = exports.detectDuplicates = exports.searchPolicyInfo = exports.summarizePolicy = exports.GEMINI_EMBEDDING_MODEL = exports.GEMINI_MODEL = void 0;
 exports.getAiClient = getAiClient;
 exports.resolveCoverageFacts = resolveCoverageFacts;
 const dotenv_1 = __importDefault(require("dotenv"));
 const db_1 = require("../db");
 const geminiMetrics_1 = require("../utils/geminiMetrics");
+const cacheService_1 = require("./cacheService");
 // -----------------------------------------------------------------------------
 // Service AI (Gemini) - wrapper minimal
 // Ce service encapsule l'accès à l'API Gemini (librairie `@google/genai`). Si la
@@ -18,6 +19,17 @@ const geminiMetrics_1 = require("../utils/geminiMetrics");
 dotenv_1.default.config();
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
 let client = null;
+// P0 + décision Rémi 25/12 : modèle par défaut = le moins cher qui fait le travail.
+// gemini-2.5-flash ne répond plus (404) pour les nouvelles clés AI Studio ;
+// gemini-3.5-flash-lite est testé et fonctionnel (Vision y compris, lot test 25/12).
+// Surcharger avec GEMINI_MODEL=gemini-3.5-flash (non-lite) uniquement si la
+// qualité d'extraction des tableaux s'avère insuffisante (coût ~3×, voir rapport).
+// L'override est appliqué dans trackGeminiClient (utils/geminiMetrics.ts) pour
+// tous les appels via getAiClient(), et directement ici pour les appels locaux.
+exports.GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+// Embeddings : gemini-embedding-001 confirmé fonctionnel (22/22 pages, 768 dims,
+// lot test 25/12). text-embedding-004 n'apparaît plus dans ListModels.
+exports.GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001';
 /**
  * Crée et met en cache un client Gemini si la clé est disponible.
  * Retourne `null` si la clé est absente ou si l'import échoue.
@@ -42,7 +54,7 @@ const generateSystemInstruction = (policies = []) => {
     let context = "Tu es AssurClair, un assistant personnel expert en assurances. Ton but est d'aider l'utilisateur à comprendre ses couvertures. ";
     context += "Voici la liste des contrats de l'utilisateur (analyse-les pour répondre) :\n";
     policies.forEach(p => {
-        context += `- Contrat \"${p.name}\" chez \"${p.provider}\" (Type: ${p.type}, Formule: ${p.coverageDetail || 'Non spécifiée'}). `;
+        context += `- Contrat \"${p.name}\" chez \"${p.provider || p.insurer}\" (Type: ${p.type}, Formule: ${p.coverageDetail || p.formula || 'Non spécifiée'}). `;
         if (p.summary)
             context += `Résumé garanties: ${p.summary}. `;
         if (p.sourceUrl)
@@ -70,7 +82,7 @@ const summarizePolicy = async (fileBase64, mimeType) => {
         return `Résumé simulé (${mimeType}) : impossible d'accéder à Gemini, configurez GEMINI_API_KEY.`;
     }
     try {
-        const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'summarizePolicy');
+        const model = ai.getGenerativeModel({ model: exports.GEMINI_MODEL }, 'summarizePolicy');
         const result = await model.generateContent([
             {
                 inlineData: {
@@ -117,7 +129,7 @@ Réponds en JSON:
   "options": ["liste des options trouvées"]
 }`;
             const model = ai.getGenerativeModel({
-                model: 'gemini-2.5-flash',
+                model: exports.GEMINI_MODEL,
                 generationConfig: { responseMimeType: 'application/json' }
             }, 'searchPolicyInfo_rag');
             const extractResult = await model.generateContent([promptExtract]);
@@ -241,11 +253,11 @@ EFFECTUE UNE ANALYSE APPROFONDIE sur 3 axes :
 - Propose des changements de formule (montée/descente) avec gain estimé
 - Identifie les regroupements multi-contrats chez le même assureur (remise fidélité)
 - Suggère des options inutiles à supprimer selon le profil
-- Calcule un gain annuel réaliste basé sur les primes connues
+- Ne chiffre un gain annuel QUE si le montant figure dans les primes connues du document ; sinon estimatedSaving = 0 (ne jamais inventer de montant)
 
 RÈGLES IMPORTANTES :
 - Chaque finding doit être ACTIONNABLE et SPÉCIFIQUE (pas générique)
-- Les estimatedSaving doivent être des nombres réalistes (fourchette 50-2000€/an)
+- INTERDIT d'inventer des montants : aucun gain dans la fourchette 50-2000 €/an ne doit être généré de toutes pièces. Un montant n'est indiqué que s'il est calculable à partir d'une prime figurant dans le document
 - Pour chaque gap, indique si on doit AJOUTER un contrat ou MODIFIER une formule existante
 - Minimum 3 findings, maximum 12
 
@@ -255,7 +267,7 @@ Retourne UNIQUEMENT un tableau JSON valide d'optimisations avec les champs:
 - type: 'duplicate' | 'gap' | 'saving'
 - severity: 'low' | 'medium' | 'high'
 - involvedPolicies: tableau d'IDs (strings) des polices concernées
-- estimatedSaving: gain annuel estimé en euros (nombre entier, 0 si pas applicable)
+- estimatedSaving: gain annuel en euros (nombre entier), calculé uniquement à partir d'une prime du document ; 0 si le montant ne peut pas être établi à partir du document
 - recommendation: action concrète à faire ("Supprimer l'option X du contrat Y", "Ajouter une assurance Z", "Changer la formule de ... vers ...")
 - action: 'remove_duplicate' | 'add_contract' | 'change_formula' | 'remove_option' | 'group_contracts' | 'info'`;
     const parts = [{ text: prompt }];
@@ -290,29 +302,35 @@ const getCoverageAnalysis = async (policy) => {
     const insurer = policy.provider || policy.insurer || 'Assureur';
     const type = policy.type || 'Assurance';
     const summary = policy.summary || '';
-    // Fallback sans IA
+    // 1. Check Redis cache (avoids Gemini call on repeat requests)
+    const cacheKey = `coverage_v2_${policy.id}_${formulaName}`;
+    const cached = await (0, cacheService_1.cacheGet)(cacheKey);
+    if (cached) {
+        console.log(`[CoverageAnalysis] Servi depuis cache Redis pour policy ${policy.id}`);
+        return cached;
+    }
+    // 2. DB-first: build from coverage_facts if we have a centralCgId
+    const centralCgId = policy.centralCgId ?? policy.central_cg_id ?? null;
+    if (centralCgId) {
+        try {
+            const dbResult = await buildFromCoverageFacts(Number(centralCgId), formulaName, type, summary);
+            if (dbResult) {
+                console.log(`[CoverageAnalysis] Servi depuis coverage_facts DB (central_cg_id=${centralCgId})`);
+                // Cache 12h — les facts ne changent pas souvent
+                (0, cacheService_1.cacheSet)(cacheKey, dbResult, 43200).catch(() => { });
+                return dbResult;
+            }
+        }
+        catch (e) {
+            console.warn('[CoverageAnalysis] DB fallback échoué, passage à Gemini:', e.message);
+        }
+    }
+    // 3. Fallback sans IA
     if (!ai) {
         return buildFallbackCoverage(formulaName, type, summary);
     }
-    // Tenter de récupérer du contexte RAG
-    let ragContext = '';
-    try {
-        const storage = require('../storage').storage;
-        const questionEmbedding = await (0, exports.generateEmbedding)(`Garanties incluses formule ${formulaName} assurance ${type} ${insurer}`);
-        if (questionEmbedding) {
-            const chunks = await storage.searchCentralCg(questionEmbedding, [insurer], 4);
-            if (chunks.length > 0) {
-                ragContext = chunks.map((c) => c.content_text?.substring(0, 800)).join('\n\n---\n\n');
-                console.log(`✅ RAG: ${chunks.length} chunks pour analyse couverture`);
-            }
-        }
-    }
-    catch (e) {
-        console.warn('⚠️ RAG coverage indisponible:', e.message);
-    }
-    const contextSection = ragContext
-        ? `\nEXTRAITS DES CONDITIONS GÉNÉRALES :\n${ragContext.substring(0, 4000)}`
-        : (summary ? `\nRÉSUMÉ CONTRAT : ${summary}` : '');
+    // 4. Gemini call (no RAG embedding — embeddings désactivés avec cette clé)
+    const contextSection = summary ? `\nRÉSUMÉ CONTRAT : ${summary}` : '';
     const prompt = `Tu es un expert en assurances. Analyse ce contrat d'assurance et génère une fiche détaillée des garanties.
 
 CONTRAT :
@@ -336,35 +354,25 @@ Génère une analyse structurée et realiste. Réponds UNIQUEMENT en JSON valide
       "importance": "key" | "standard" | "optional"
     }
   ],
-  "exclusions": [
-    "Exclusion 1 importante",
-    "Exclusion 2 importante"
-  ],
-  "keyStrengths": [
-    "Point fort 1",
-    "Point fort 2"
-  ],
-  "keyWeaknesses": [
-    "Point faible 1",
-    "Point faible 2"
-  ],
-  "recommendation": "Conseil personnalisé sur cette formule (max 2 phrases)",
+  "exclusions": ["Exclusion 1", "Exclusion 2"],
+  "keyStrengths": ["Point fort 1", "Point fort 2"],
+  "keyWeaknesses": ["Point faible 1", "Point faible 2"],
+  "recommendation": "Conseil personnalisé (max 2 phrases)",
   "alternativeFormulas": [
     {
       "name": "Nom formule alternative",
-      "priceVariation": "+X€/mois ou -X€/mois",
-      "mainDifference": "Ce que cette formule apporte en plus/moins",
+      "priceVariation": null, // Ne jamais inventer de tarif : null si le prix ne figure pas dans le document
+      "mainDifference": "Ce que cette formule apporte",
       "recommended": true|false
     }
   ]
 }
 
 CONSIGNES :
-- Inclure 6 à 14 garanties couvrant les risques principaux du type d'assurance
-- Marquer "included: false" les garanties importantes NON incluses dans cette formule
-- Les exclusions doivent être les plus importantes (4-8 maximum)
-- Les priceVariation des alternatives doivent être réalistes au marché français
-- La recommendation doit être personnalisée et actionnable`;
+- 6 à 14 garanties couvrant les risques principaux
+- Marquer "included: false" les garanties importantes NON incluses
+- 4-8 exclusions importantes maximum
+- Recommandation personnalisée et actionnable`;
     try {
         const model = ai.getGenerativeModel({
             model: 'gemini-2.5-flash',
@@ -373,6 +381,8 @@ CONSIGNES :
         const result = await model.generateContent([{ text: prompt }]);
         const text = result.response.text();
         const parsed = JSON.parse(text);
+        // Cache Gemini result 6h
+        (0, cacheService_1.cacheSet)(cacheKey, parsed, 21600).catch(() => { });
         return parsed;
     }
     catch (err) {
@@ -381,6 +391,121 @@ CONSIGNES :
     }
 };
 exports.getCoverageAnalysis = getCoverageAnalysis;
+// ─── Helper: dérive une catégorie lisible depuis la clé de garantie ──────────
+function inferCategory(key, label) {
+    const k = key.toLowerCase();
+    if (k.includes('responsabilite') || k.startsWith('rc_') || k.includes('_rc'))
+        return 'Responsabilité Civile';
+    if (k.includes('vol') || k.includes('vandalisme'))
+        return 'Vol & Vandalisme';
+    if (k.includes('incendie') || k.includes('explosion'))
+        return 'Incendie';
+    if (k.includes('bris_glace') || k.includes('vitrage') || k.includes('glace'))
+        return 'Bris de Glace';
+    if (k.includes('assistance') || k.includes('remorquage') || k.includes('depannage'))
+        return 'Assistance';
+    if (k.includes('conducteur') || k.includes('corporel') || k.includes('corporelle'))
+        return 'Protection Conducteur';
+    if (k.includes('catastrophe') || k.includes('naturelle'))
+        return 'Catastrophes Naturelles';
+    if (k.includes('degat_eau') || k.includes('dommage_eau') || k.includes('eau'))
+        return 'Dégâts des Eaux';
+    if (k.includes('contenu') || k.includes('mobilier') || k.includes('effets'))
+        return 'Contenu & Mobilier';
+    if (k.includes('sante') || k.includes('optique') || k.includes('dentaire') || k.includes('hospit'))
+        return 'Santé';
+    if (k.includes('juridique') || k.includes('protection_ju'))
+        return 'Protection Juridique';
+    if (k.includes('deces') || k.includes('invalide') || k.includes('invalidite'))
+        return 'Prévoyance';
+    if (k.includes('voyage') || k.includes('annulation'))
+        return 'Voyage & Annulation';
+    // Default: first 2-3 words of label
+    const words = label.split(' ');
+    return words.slice(0, Math.min(3, words.length)).join(' ');
+}
+// ─── Helper: construire CoverageData depuis coverage_facts (sans Gemini) ────
+async function buildFromCoverageFacts(centralCgId, formulaName, type, summary) {
+    // Normaliser le nom de formule en clé snake_case
+    const formulaKey = formulaName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '');
+    // Requête 1 : correspondance exacte sur formula_key
+    let result = await (0, db_1.query)(`SELECT guarantee_label, guarantee_key, formula_label,
+            coverage_status, coverage_amount, franchise, coverage_notes
+     FROM coverage_facts
+     WHERE central_cg_id = $1 AND formula_key = $2
+     ORDER BY guarantee_label LIMIT 40`, [centralCgId, formulaKey]);
+    // Requête 2 : correspondance préfixe si vide
+    if (result.rows.length < 3) {
+        result = await (0, db_1.query)(`SELECT guarantee_label, guarantee_key, formula_label,
+              coverage_status, coverage_amount, franchise, coverage_notes
+       FROM coverage_facts
+       WHERE central_cg_id = $1 AND formula_key ILIKE $2
+       ORDER BY guarantee_label LIMIT 40`, [centralCgId, `${formulaKey}%`]);
+    }
+    // Requête 3 : toutes les formules de cette CG (au moins une exist)
+    if (result.rows.length < 3) {
+        result = await (0, db_1.query)(`SELECT guarantee_label, guarantee_key, formula_label,
+              coverage_status, coverage_amount, franchise, coverage_notes
+       FROM coverage_facts
+       WHERE central_cg_id = $1
+       ORDER BY formula_key, guarantee_label LIMIT 40`, [centralCgId]);
+    }
+    if (result.rows.length < 3)
+        return null;
+    const rows = result.rows;
+    const resolvedFormulaLabel = rows[0].formula_label || formulaName;
+    // Inférer le niveau depuis le nom
+    const nameLower = resolvedFormulaLabel.toLowerCase();
+    const formulaLevel = nameLower.match(/premium|platine|integral|integrale|or\b|gold|zen|all.?risk|tous.?risques?/) ? 'premium' :
+        nameLower.match(/confort|standard|classic|argent|silver|protection|plus/) ? 'intermediate' :
+            'basic';
+    // Mapper chaque fact en CoverageItem
+    const coverages = rows.map((row) => {
+        const noteParts = [];
+        if (row.franchise)
+            noteParts.push(`Franchise : ${row.franchise}`);
+        if (row.coverage_notes)
+            noteParts.push(row.coverage_notes);
+        return {
+            category: inferCategory(row.guarantee_key ?? '', row.guarantee_label),
+            guarantee: row.guarantee_label,
+            included: row.coverage_status === 'included' || row.coverage_status === 'optional',
+            limit: row.coverage_amount || undefined,
+            note: noteParts.join(' — ') || undefined,
+            importance: (row.coverage_status === 'included' ? 'standard' : 'optional'),
+        };
+    });
+    // Highlights
+    const includedRows = rows.filter((r) => r.coverage_status === 'included');
+    const excludedRows = rows.filter((r) => r.coverage_status === 'excluded');
+    const keyStrengths = includedRows
+        .slice(0, 4)
+        .map((r) => r.guarantee_label + (r.coverage_amount ? ` — ${r.coverage_amount}` : ''));
+    const keyWeaknesses = excludedRows
+        .slice(0, 3)
+        .map((r) => `${r.guarantee_label} non inclus`);
+    const exclusions = excludedRows
+        .slice(0, 8)
+        .map((r) => r.guarantee_label + (r.coverage_notes ? ` (${r.coverage_notes})` : ''));
+    return {
+        formulaName: resolvedFormulaLabel,
+        formulaLevel,
+        formulaDescription: summary || `Formule ${resolvedFormulaLabel} — ${includedRows.length} garanties incluses`,
+        coverages,
+        exclusions: exclusions.length
+            ? exclusions
+            : ['Consultez les conditions générales pour les exclusions détaillées'],
+        keyStrengths: keyStrengths.length ? keyStrengths : ['Données extraites des conditions générales'],
+        keyWeaknesses,
+        recommendation: 'Données extraites directement depuis les conditions générales indexées.',
+        alternativeFormulas: [],
+    };
+}
 function buildFallbackCoverage(formulaName, type, summary) {
     return {
         formulaName,
@@ -404,35 +529,38 @@ function buildFallbackCoverage(formulaName, type, summary) {
  *  - Backoff exponentiel sur 429 / 503.
  */
 // Modèles candidats pour embedding (ordre de préférence)
+// text-embedding-004 et embedding-001 sont sur v1 (stable), les autres sur v1beta
 const EMBEDDING_MODELS = [
-    'text-embedding-004',
-    'text-multilingual-embedding-002',
-    'embedding-001',
-    'gemini-embedding-exp-03-07',
+    // P0 : gemini-embedding-001 confirmé fonctionnel pour cette clé (22/22 pages,
+    // 768 dims, lot test 25/12). text-embedding-004 n'apparaît plus dans ListModels
+    // — gardé en repli, il renverra 404 et sera simplement sauté.
+    { name: 'gemini-embedding-001', version: 'v1beta' }, // ✅ confirmé fonctionnel avec la clé AI Studio Free
+    { name: 'text-embedding-004', version: 'v1' },
+    { name: 'text-multilingual-embedding-002', version: 'v1' },
+    { name: 'embedding-001', version: 'v1' },
+    { name: 'gemini-embedding-exp-03-07', version: 'v1beta' },
 ];
 // Cache du modèle qui fonctionne (évite de re-tester à chaque page)
 // Réinitialisé après 5 min pour éviter que les erreurs transitoires bloquent définitivement.
 let _workingEmbedModel = undefined; // undefined = pas encore testé
 let _workingEmbedModelTs = 0; // timestamp du dernier passage à null
-async function callEmbedApi(modelName, text, retries) {
+let _embeddingPermanentlyDisabled = false; // true si tous les modèles ont répondu 404 (non disponibles pour cette clé)
+async function callEmbedApi(modelName, text, retries, apiVersion = 'v1') {
     // Utilise node-fetch pour compatibilité (évite les quirks du fetch natif Node)
     const nodeFetch = require('node-fetch');
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:embedContent?key=${GEMINI_KEY}`;
-    // Agent TLS : désactive la vérification de cert si NODE_TLS_REJECT_UNAUTHORIZED=0
-    // (nécessaire sur les postes avec proxy Zscaler/corporate SSL inspection)
-    const _nodeHttps = require('https');
-    const _tlsAgent = process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0'
-        ? new _nodeHttps.Agent({ rejectUnauthorized: false })
-        : undefined;
+    const url = `https://generativelanguage.googleapis.com/${apiVersion}/models/${modelName}:embedContent?key=${GEMINI_KEY}`;
+    // P0 Vercel : vérification TLS toujours active. L'ancien code créait un agent
+    // avec rejectUnauthorized: false quand NODE_TLS_REJECT_UNAUTHORIZED=0
+    // (proxy Zscaler local) — faille MITM, à ne jamais définir en production.
     let response;
     try {
         response = await nodeFetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                content: { parts: [{ text: text.slice(0, 8192) }] }
+                content: { parts: [{ text: text.slice(0, 8192) }] },
+                outputDimensionality: 768,
             }),
-            ...(_tlsAgent ? { agent: _tlsAgent } : {})
         });
     }
     catch (err) {
@@ -444,12 +572,14 @@ async function callEmbedApi(modelName, text, retries) {
             const wait = (5 - retries) * 4000;
             console.warn(`⚠️  Gemini rate limit (${response.status}) — attente ${wait / 1000}s...`);
             await new Promise(r => setTimeout(r, wait));
-            return callEmbedApi(modelName, text, retries - 1);
+            return callEmbedApi(modelName, text, retries - 1, apiVersion);
         }
         return null;
     }
     if (response.status === 404 || response.status === 400) {
         // Modèle indisponible pour cette clé/région
+        const body = await response.text().catch(() => '');
+        console.warn(`   ⚠️  ${modelName} → HTTP ${response.status}: ${body.slice(0, 150)}`);
         return null;
     }
     if (!response.ok) {
@@ -473,7 +603,10 @@ const generateEmbedding = async (text, retries = 4) => {
         console.warn('No GEMINI_API_KEY - embedding désactivé');
         return null;
     }
-    // Si on sait déjà qu'aucun modèle ne marche — réessayer toutes les 5 min (erreur transiente)
+    // Désactivation permanente : tous les modèles ont répondu 404 (indisponibles pour cette clé)
+    if (_embeddingPermanentlyDisabled)
+        return null;
+    // Si on sait déjà qu'aucun modèle ne marche — réessayer toutes les 5 min (erreur transiente 429/503)
     if (_workingEmbedModel === null) {
         if (Date.now() - _workingEmbedModelTs < 5 * 60 * 1000)
             return null;
@@ -481,30 +614,44 @@ const generateEmbedding = async (text, retries = 4) => {
     }
     // Utiliser directement le modèle connu si déjà trouvé
     const modelsToTry = _workingEmbedModel
-        ? [_workingEmbedModel]
+        ? [EMBEDDING_MODELS.find(m => m.name === _workingEmbedModel) ?? EMBEDDING_MODELS[0]]
         : EMBEDDING_MODELS;
-    for (const name of modelsToTry) {
+    let allWere404 = true;
+    for (const { name, version } of modelsToTry) {
         try {
-            const values = await callEmbedApi(name, text, retries);
+            const values = await callEmbedApi(name, text, retries, version);
             if (values) {
                 if (_workingEmbedModel === undefined) {
-                    console.log(`✅ Modèle embedding actif: ${name} (${values.length} dims)`);
+                    console.log(`✅ Modèle embedding actif: ${name} (${version}, ${values.length} dims)`);
                     _workingEmbedModel = name;
                 }
                 return values;
             }
+            // callEmbedApi retourne null pour 404 ET pour 429 — on distingue via le log déjà émis
+            // On considère non-404 si le modèle était le modèle connu (cache hit qui échoue = transitoire)
+            if (_workingEmbedModel !== undefined)
+                allWere404 = false;
             if (_workingEmbedModel === undefined) {
                 console.warn(`   ⚠️  ${name} → indisponible`);
             }
         }
         catch (err) {
             console.error(`generateEmbedding [${name}]:`, err);
+            allWere404 = false;
         }
     }
     if (_workingEmbedModel === undefined) {
-        console.error('❌ Aucun modèle embedding disponible pour cette clé API — les pages seront indexées sans vecteur (recherche sémantique désactivée).');
-        _workingEmbedModel = null; // ne plus réessayer (jusqu'au prochain timeout de 5 min)
-        _workingEmbedModelTs = Date.now();
+        if (allWere404) {
+            // Tous ont répondu 404 : modèles embedding non disponibles pour cette clé (permanent)
+            console.error('❌ Embedding désactivé définitivement — modèles non accessibles avec cette clé API (plan AI Studio Free). Les pages sont indexées sans vecteur, la recherche sémantique est désactivée.');
+            _embeddingPermanentlyDisabled = true;
+        }
+        else {
+            // Erreurs transitoires (429/503) — réessayer dans 5 min
+            console.error('❌ Aucun modèle embedding disponible (erreur transitoire) — réessai dans 5 min.');
+            _workingEmbedModel = null;
+            _workingEmbedModelTs = Date.now();
+        }
     }
     return null;
 };
@@ -558,8 +705,52 @@ exports.chunkText = chunkText;
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPER: résolution robuste des coverage_facts pour un ensemble de policies
 // Gère tous les cas: centralCgId direct, fallback insurer+type, LIKE partiel, table_json
+//
+// Optimisation : cache Redis 10 min sur la clé { policyIds, formulas, cgIds }.
+// Les coverage_facts sont stables (modifiés uniquement via PATCH admin), donc le
+// cache est sûr et accélère significativement l'assistant pour requêtes répétées.
 // ─────────────────────────────────────────────────────────────────────────────
+// Cache mémoire Node.js (fallback si Redis indisponible) — TTL 5 min
+const _factsMemCache = new Map();
+const FACTS_MEM_TTL_MS = 5 * 60 * 1000;
+function buildCoverageFactsCacheKey(policies) {
+    // Clé déterministe : tri pour stabilité, on inclut tous les axes utilisés par la résolution
+    const parts = policies
+        .map((p) => [
+        p.id ?? '',
+        p.centralCgId ?? '',
+        p.userCgId ?? '',
+        p.insurerCode ?? '',
+        p.typeCode ?? '',
+        p.subTypeCode ?? '',
+        (p.formula || '').toLowerCase().trim(),
+    ].join('|'))
+        .sort();
+    return `coverage-facts:${parts.join(';')}`;
+}
 async function resolveCoverageFacts(storage, policies, label = '') {
+    const tag = label ? `[${label}] ` : '';
+    // ── Cache Redis : clé déterministe sur les policies ──
+    const cacheKey = buildCoverageFactsCacheKey(policies);
+    const cached = await (0, cacheService_1.cacheGet)(cacheKey);
+    if (cached) {
+        console.log(`${tag}🎯 Cache hit coverage_facts Redis (${cached.length} faits)`);
+        return cached;
+    }
+    // ── Cache mémoire Node.js (fallback si Redis indisponible) ──
+    const memEntry = _factsMemCache.get(cacheKey);
+    if (memEntry && memEntry.exp > Date.now()) {
+        console.log(`${tag}🎯 Cache hit coverage_facts mémoire (${memEntry.data.length} faits)`);
+        return memEntry.data;
+    }
+    const result = await resolveCoverageFactsImpl(storage, policies, label);
+    // TTL 10 min Redis — coverage_facts sont stables (modifiés uniquement par admin)
+    await (0, cacheService_1.cacheSet)(cacheKey, result, 600);
+    // TTL 5 min mémoire — toujours actif même si Redis est down
+    _factsMemCache.set(cacheKey, { data: result, exp: Date.now() + FACTS_MEM_TTL_MS });
+    return result;
+}
+async function resolveCoverageFactsImpl(storage, policies, label = '') {
     const tag = label ? `[${label}] ` : '';
     let coverageFacts = [];
     try {
@@ -592,7 +783,7 @@ async function resolveCoverageFacts(storage, policies, label = '') {
                     return clause;
                 }).join(' OR ');
                 if (conditions && params.length > 0) {
-                    const cgLookup = await (0, db_1.query)(`SELECT id FROM central_cg WHERE (${conditions}) AND status = 'active' LIMIT 10`, params);
+                    const cgLookup = await (0, db_1.query)(`SELECT cg.id FROM central_cg cg WHERE (${conditions}) AND cg.status = 'active' LIMIT 10`, params);
                     const found = cgLookup.rows.map((r) => Number(r.id));
                     console.log(`${tag}✅ CG trouvés par insurer+type+sous-type: [${found.join(', ')}]`);
                     cgIdsForFacts = [...new Set([...cgIdsForFacts, ...found])];
@@ -855,14 +1046,13 @@ const sendMessageToAssistant = async (message, policies, history) => {
                         clause += ')';
                         return clause;
                     }).join(' OR ');
-                    const cgLookup = await (0, db_1.query)(`SELECT id FROM central_cg WHERE (${conditions}) AND status = 'active' LIMIT 10`, params);
+                    const cgLookup = await (0, db_1.query)(`SELECT cg.id FROM central_cg cg WHERE (${conditions}) AND cg.status = 'active' LIMIT 10`, params);
                     const foundIds = cgLookup.rows.map((r) => Number(r.id));
                     centralCgIds = [...new Set([...centralCgIds, ...foundIds])];
                     if (foundIds.length > 0)
                         console.log(`🔍 Fallback CG résolu par insurer+type: [${foundIds.join(', ')}]`);
                 }
                 catch (lookupErr) {
-                    console.warn('⚠️ Échec fallback CG lookup (insurer+type):', lookupErr);
                 }
             }
             // Fallback B: policies sans typeCode → chercher par insurerCode seul
@@ -1352,7 +1542,7 @@ const sendMessageToAssistantStream = async (message, policies, history, onChunk)
                         clause += ')';
                         return clause;
                     }).join(' OR ');
-                    const cgLookup = await (0, db_1.query)(`SELECT id FROM central_cg WHERE (${conditions}) AND status = 'active' LIMIT 10`, params);
+                    const cgLookup = await (0, db_1.query)(`SELECT cg.id FROM central_cg cg WHERE (${conditions}) AND cg.status = 'active' LIMIT 10`, params);
                     const foundIds = cgLookup.rows.map((r) => Number(r.id));
                     centralCgIds = [...new Set([...centralCgIds, ...foundIds])];
                     if (foundIds.length > 0)
@@ -2005,7 +2195,7 @@ const generateShareableReport = async (policies, findings) => {
   ${findings.length > 0 ? `J'ai ${findings.length} optimisation(s) possibles.` : ''}
   Ton texte doit être engageant et positif.`;
     try {
-        const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'generateShareableReport');
+        const model = ai.getGenerativeModel({ model: exports.GEMINI_MODEL }, 'generateShareableReport');
         const result = await model.generateContent([prompt]);
         const response = await result.response;
         return response.text().trim() || "J'ai fait mon bilan AssurClair !";
@@ -2118,7 +2308,7 @@ Règles :
 - Si urgence = true, mettre "Appeler immédiatement le numéro d'urgence de votre assureur" en step 1
 `;
     try {
-        const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'analyzeClaim');
+        const model = ai.getGenerativeModel({ model: exports.GEMINI_MODEL }, 'analyzeClaim');
         const result = await model.generateContent([prompt]);
         const text = (await result.response).text().trim();
         const cleaned = text.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -2194,7 +2384,7 @@ ${userFirstName} ${userLastName}`;
 Rédige une lettre formelle complète (courrier postal), prête à envoyer. Inclus un objet clair.
 Réponds en JSON : {"letter": "...", "emailSubject": "..."} — texte plain (pas de markdown dans la lettre).`;
     try {
-        const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'generateClaimLetter');
+        const model = ai.getGenerativeModel({ model: exports.GEMINI_MODEL }, 'generateClaimLetter');
         const result = await model.generateContent([prompt]);
         const text = (await result.response).text().trim();
         const cleaned = text.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -2241,7 +2431,7 @@ Règles :
 - Ne donne pas de conseils juridiques qui nécessiteraient un avocat`;
     const fullPrompt = `${systemPrompt}\n\nHistorique :\n${historyText}\n\nUtilisateur: ${userMessage}\nAssistant:`;
     try {
-        const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'chatClaim');
+        const model = ai.getGenerativeModel({ model: exports.GEMINI_MODEL }, 'chatClaim');
         const result = await model.generateContent([fullPrompt]);
         const text = (await result.response).text().trim();
         return text || 'Désolé, je n\'ai pas pu générer une réponse. Veuillez réessayer.';

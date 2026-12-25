@@ -5,6 +5,7 @@ import { storage } from '../storage';
 import { query as dbQuery } from '../db';
 import { cacheGet, cacheSet, makeCacheKey } from '../services/cacheService';
 import { authMiddleware, adminMiddleware } from '../middleware/auth';
+import { blockOnVercel } from '../utils/vercelGuards';
 import { orchestratorAgent } from '../agents';
 
 const router = Router();
@@ -182,6 +183,7 @@ router.post('/parse-text', async (req, res) => {
 // Endpoint indexation d'un document CG depuis une URL
 // Protégé : admin uniquement (prévient l'injection de contenu dans la base RAG partagée)
 router.post('/index-cg', authMiddleware, adminMiddleware, async (req, res) => {
+  blockOnVercel(res); if (res.headersSent) return;
   const { provider, type, pdfUrl } = req.body;
   if (!provider || !type || !pdfUrl) return res.status(400).json({ message: 'Missing parameters' });
   try {
@@ -244,6 +246,7 @@ router.post('/coverage-details', async (req, res) => {
 // GET /api/ai/debug-coverage?userId=123
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/debug-coverage', authMiddleware, async (req: any, res) => {
+  blockOnVercel(res); if (res.headersSent) return; // P0 : lecture base64 hors Vercel
   // Un utilisateur non-admin ne peut consulter que ses propres données
   let userId: number;
   if (req.user?.isAdmin && req.query.userId) {
@@ -329,6 +332,7 @@ router.get('/debug-coverage', authMiddleware, async (req: any, res) => {
 // GET /api/ai/debug-extract-page?cgId=536&page=5
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/debug-extract-page', async (req, res) => {
+  blockOnVercel(res); if (res.headersSent) return; // P0 : lecture base64 + Vision hors Vercel
   const cgId   = parseInt(req.query.cgId as string);
   const pageNo = parseInt(req.query.page as string);
   if (isNaN(cgId) || isNaN(pageNo)) return res.status(400).json({ error: 'cgId et page (numéros) requis' });

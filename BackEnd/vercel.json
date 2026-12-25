@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","crons":[{"path":"/api/admin/purge-tokens","schedule":"0 3 * * *"},{"path":"/api/admin/watchdog-check","schedule":"0 4 * * *"}],"functions":{"api/*.ts":{"maxDuration":60}}}

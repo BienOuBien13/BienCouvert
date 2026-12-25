@@ -237,7 +237,7 @@ Identifie :
 2. LACUNES : risques importants non couverts selon le profil
 3. ÉCONOMIES : contrats sous-utilisés ou formules inadaptées
 
-Pour chaque finding, estime l'économie annuelle potentielle en euros si applicable.
+Pour chaque finding, n'indique une économie annuelle en euros QUE si elle est calculable à partir d'une prime figurant dans les documents ; sinon estimatedSaving = 0. Ne jamais inventer de montant.
 Priorise par impact (high > medium > low).
 
 Réponds UNIQUEMENT en JSON :
@@ -249,12 +249,12 @@ Réponds UNIQUEMENT en JSON :
       "type": "duplicate" | "gap" | "saving",
       "severity": "low" | "medium" | "high",
       "involvedPolicies": ["nom police 1", "nom police 2"],
-      "estimatedSaving": 150,
+      "estimatedSaving": 0, // 0 tant que le montant n'est pas établi à partir d'un document
       "recommendation": "Action recommandée",
       "comparisonDetails": { "policyA": "nom", "policyB": "nom", "overlap": "description chevauchement" }
     }
   ],
-  "totalEstimatedSaving": 300
+  "totalEstimatedSaving": 0
 }`;
 
     try {
@@ -266,13 +266,19 @@ Réponds UNIQUEMENT en JSON :
       const parsed = JSON.parse(result.response.text());
 
       const llmFindings: OptimizationFinding[] = Array.isArray(parsed.findings) ? parsed.findings : [];
-      const llmTotal: number = parsed.totalEstimatedSaving || 0;
+      // P0 (tour du site 25/12) : le total du LLM est inventé par le modèle
+      // (l'ancien prompt imposait une fourchette 50-2000 €/an) — on l'ignore.
+      // Seules les économies déterministes (primes connues) sont affichées.
+      const llmTotal: number = 0; // intentionnellement ignoré (voir ci-dessus)
 
       // Fusion : déterministe en premier (haute fiabilité), puis LLM
       // Dédoublonnage simple : on évite deux findings 'duplicate' avec même set de polices
       const seenDuplicateKeys = new Set<string>();
       const allFindings: OptimizationFinding[] = [];
-      for (const f of [...deterministicFindings, ...llmFindings]) {
+      // P0 (tour du site 25/12) : les montants du LLM sont inventés — on les
+      // force à 0 (titre, description et recommandation sont gardés).
+      const safeLlmFindings = llmFindings.map((f) => ({ ...f, estimatedSaving: 0 }));
+      for (const f of [...deterministicFindings, ...safeLlmFindings]) {
         if (f.type === 'duplicate') {
           const key = (f.involvedPolicies || []).slice().sort().join('|');
           if (seenDuplicateKeys.has(key)) continue;

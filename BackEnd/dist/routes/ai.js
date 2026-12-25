@@ -7,6 +7,7 @@ const storage_1 = require("../storage");
 const db_1 = require("../db");
 const cacheService_1 = require("../services/cacheService");
 const auth_1 = require("../middleware/auth");
+const vercelGuards_1 = require("../utils/vercelGuards");
 const agents_1 = require("../agents");
 const router = (0, express_1.Router)();
 // Endpoint chat utilisé par le frontend : envoie un message, le contexte des
@@ -44,6 +45,7 @@ router.post('/chat', auth_1.authMiddleware, async (req, res) => {
         await (0, cacheService_1.cacheSet)(cacheKey, result.response);
         res.json({
             response: result.response,
+            structured: result.structured || null,
             _meta: {
                 intent: result.intent,
                 agentsUsed: result.agentsUsed,
@@ -167,6 +169,9 @@ router.post('/parse-text', async (req, res) => {
 // Endpoint indexation d'un document CG depuis une URL
 // Protégé : admin uniquement (prévient l'injection de contenu dans la base RAG partagée)
 router.post('/index-cg', auth_1.authMiddleware, auth_1.adminMiddleware, async (req, res) => {
+    (0, vercelGuards_1.blockOnVercel)(res);
+    if (res.headersSent)
+        return;
     const { provider, type, pdfUrl } = req.body;
     if (!provider || !type || !pdfUrl)
         return res.status(400).json({ message: 'Missing parameters' });
@@ -234,6 +239,9 @@ router.post('/coverage-details', async (req, res) => {
 // GET /api/ai/debug-coverage?userId=123
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/debug-coverage', auth_1.authMiddleware, async (req, res) => {
+    (0, vercelGuards_1.blockOnVercel)(res);
+    if (res.headersSent)
+        return; // P0 : lecture base64 hors Vercel
     // Un utilisateur non-admin ne peut consulter que ses propres données
     let userId;
     if (req.user?.isAdmin && req.query.userId) {
@@ -306,6 +314,9 @@ router.get('/debug-coverage', auth_1.authMiddleware, async (req, res) => {
 // GET /api/ai/debug-extract-page?cgId=536&page=5
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/debug-extract-page', async (req, res) => {
+    (0, vercelGuards_1.blockOnVercel)(res);
+    if (res.headersSent)
+        return; // P0 : lecture base64 + Vision hors Vercel
     const cgId = parseInt(req.query.cgId);
     const pageNo = parseInt(req.query.page);
     if (isNaN(cgId) || isNaN(pageNo))
@@ -353,6 +364,68 @@ router.get('/debug-extract-page', async (req, res) => {
     catch (err) {
         console.error('❌ debug-extract-page error:', err);
         res.status(500).json({ error: err?.message || 'Erreur interne' });
+    }
+});
+// ── Endpoint IA : regroupe les garanties par besoin de vie (cross-contrats) ──
+// POST /api/ai/group-coverage  { policyData: [{id, name, type, insurer, items}] }
+router.post('/group-coverage', auth_1.authMiddleware, async (req, res) => {
+    const { policyData } = req.body;
+    if (!policyData || !Array.isArray(policyData)) {
+        return res.status(400).json({ message: 'Missing policyData' });
+    }
+    try {
+        const ai = (0, geminiService_1.getAiClient)();
+        if (!ai)
+            return res.json({ groupedNeeds: [] });
+        const safeData = policyData.map((p) => ({
+            id: String(p.id),
+            name: String(p.name || p.insurer || ''),
+            type: String(p.type || ''),
+            insurer: String(p.insurer || ''),
+            items: Array.isArray(p.items) ? p.items.slice(0, 40) : [],
+        }));
+        const prompt = `Tu analyses les contrats d'assurance d'un utilisateur et dois regrouper les garanties par BESOIN DE VIE concret et compréhensible.
+
+Contrats et garanties disponibles :
+${JSON.stringify(safeData, null, 2)}
+
+Regroupe ces garanties par besoin concret du quotidien. Exemples : "Vol de voiture", "Perte de clés", "Dégâts des eaux", "Hospitalisation urgente", "Accident / blessure corporelle", "Voyage annulé / rapatriation", "Litige juridique", "Casse smartphone", "Incendie / explosion", "Décès / invalidité", "Panne mécanique", "Bris de glace", "Catastrophe naturelle".
+
+Réponds UNIQUEMENT avec un tableau JSON valide sans markdown ni balises :
+[
+  {
+    "need": "Perte de clés",
+    "emoji": "🔑",
+    "category": "Vie quotidienne",
+    "coveringPolicies": [
+      { "policyId": "...", "policyName": "...", "level": "full", "detail": "Serrurier 300€" }
+    ]
+  }
+]
+
+Règles strictes :
+- 10 à 20 besoins maximum, ordonnés par importance / fréquence
+- "level" : "full" = bien couvert, "partial" = partiellement/avec conditions, "none" = explicitement exclu
+- N'inclus un contrat que s'il a une garantie pertinente pour ce besoin
+- "detail" : 8 mots max, précis (montant ou condition clé)
+- "category" doit être l'une de : "Vie quotidienne", "Véhicule", "Habitation", "Santé", "Prévoyance", "Voyage"
+- Un même besoin peut et doit être couvert par plusieurs contrats si c'est le cas (c'est l'intérêt !)
+- Identifie intelligemment les recoupements : une carte bancaire Premium couvre souvent vol/assistance/voyage`;
+        const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' }, 'groupCoverage');
+        const result = await model.generateContent([{ text: prompt }]);
+        const raw = result.response.text().trim()
+            .replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/g, '');
+        const jsonMatch = raw.match(/\[[\s\S]*\]/);
+        if (!jsonMatch) {
+            console.warn('[group-coverage] No JSON array found in Gemini response');
+            return res.json({ groupedNeeds: [] });
+        }
+        const groupedNeeds = JSON.parse(jsonMatch[0]);
+        return res.json({ groupedNeeds });
+    }
+    catch (e) {
+        console.error('[group-coverage] error:', e);
+        return res.status(500).json({ message: 'AI grouping error' });
     }
 });
 exports.default = router;

@@ -162,8 +162,19 @@ export function trackGeminiClient(rawClient: any) {
      * @param fnName   Nom de votre fonction (label pour les métriques)
      */
     getGenerativeModel(config: any, fnName = 'unknown') {
-      const rawModel = rawClient.getGenerativeModel(config);
-      const modelName: string = config?.model || 'unknown';
+      // P0 + décision Rémi 25/12 : modèle par défaut = gemini-3.5-flash-lite
+      // (le moins cher qui fait le travail). gemini-2.5-flash ne répond plus
+      // (404) pour les nouvelles clés AI Studio. GEMINI_MODEL permet de passer
+      // à gemini-3.5-flash (non-lite, ~3× plus cher) si l'extraction des
+      // tableaux s'avère insuffisante. S'applique à tous les appels via
+      // getAiClient() — seul BackEnd/src/routes/cg.ts utilise un client brut.
+      const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+      const effectiveModel =
+        config?.model === 'gemini-2.5-flash' || config?.model === DEFAULT_MODEL
+          ? (process.env.GEMINI_MODEL || DEFAULT_MODEL)
+          : config?.model;
+      const rawModel = rawClient.getGenerativeModel({ ...config, model: effectiveModel });
+      const modelName: string = effectiveModel || 'unknown';
 
       // Wrap generateContent pour capturer usageMetadata
       return new Proxy(rawModel, {

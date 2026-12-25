@@ -327,7 +327,7 @@ export default function TermsOfService({ onBack }: TermsOfServiceProps) {
                 </a>
               </p>
               <p className="text-sm text-slate-600 mt-3">
-                Vos données sont hébergées sur des serveurs Azure en Europe, conformément au RGPD.
+                Vos données sont hébergées sur Vercel/Neon en Europe, conformément au RGPD.
               </p>
             </div>
           </section>
@@ -376,7 +376,7 @@ export default function TermsOfService({ onBack }: TermsOfServiceProps) {
                 <p><strong>Éditeur</strong> : AssurClair (BienCouvert)</p>
                 <p>📧 <strong>Email</strong> : <a href="mailto:contact@biencouvert.fr" className="text-primary-600 underline">contact@biencouvert.fr</a></p>
                 <p>🌐 <strong>Site web</strong> : <a href="https://biencouvert.fr" target="_blank" rel="noopener" className="text-primary-600 underline">biencouvert.fr</a></p>
-                <p>📍 <strong>Hébergement</strong> : Microsoft Azure - Datacenter Europe</p>
+                <p>📍 <strong>Hébergement</strong> : Vercel / Neon — Europe</p>
               </div>
             </div>
           </section>

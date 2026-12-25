@@ -193,7 +193,7 @@ export const AuthScreen: React.FC<Props> = ({ onLogin, onBack, resetToken }) => 
                     className="mt-0.5 h-4 w-4 text-primary-600 border-slate-300 rounded focus:ring-primary-500"
                   />
                   <label htmlFor="terms" className="text-xs text-slate-700 leading-relaxed">
-                    J'accepte les <a href="/conditions-utilisation" target="_blank" className="text-primary-600 underline">Conditions Générales d'Utilisation</a> et la <a href="/politique-confidentialite" target="_blank" className="text-primary-600 underline">Politique de confidentialité</a>. Je reconnais que mes données seront traitées conformément au RGPD (stockage sécurisé sur Azure Europe).
+                    J'accepte les <a href="/conditions-utilisation" target="_blank" className="text-primary-600 underline">Conditions Générales d'Utilisation</a> et la <a href="/politique-confidentialite" target="_blank" className="text-primary-600 underline">Politique de confidentialité</a>. Je reconnais que mes données seront traitées conformément au RGPD (stockage sécurisé en Europe — Vercel/Neon).
                   </label>
                 </div>
                 
@@ -235,11 +235,11 @@ export const AuthScreen: React.FC<Props> = ({ onLogin, onBack, resetToken }) => 
           </form>
           <div className="mt-6 border-t border-slate-200 pt-4">
             <p className="text-center text-xs text-slate-400 mb-3">
-              Vos données sont hébergées sur Azure Europe (conforme RGPD)
+              Vos données sont hébergées en Europe — Vercel/Neon (conforme RGPD)
             </p>
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
               <p className="text-xs text-amber-900 leading-relaxed">
-                <strong>⚠️ Disclaimer :</strong> BienCouvert est un outil d'aide à la décision. Les analyses et recommandations générées par l'IA sont fournies à titre informatif uniquement et ne sont pas vérifiées par un professionnel. Elles ne constituent pas des conseils en assurance au sens légal. Consultez un courtier ou assureur agréé pour toute décision importante.
+                <strong>⚠️ Avertissement :</strong> BienCouvert est un outil d'aide à la décision. Les analyses et recommandations générées par l'IA sont fournies à titre informatif uniquement et ne sont pas vérifiées par un professionnel. Elles ne constituent pas des conseils en assurance au sens légal. Consultez un courtier ou assureur agréé pour toute décision importante.
               </p>
             </div>
           </div>

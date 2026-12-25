@@ -8,6 +8,7 @@ import { query } from '../db';
 import pool from '../db';
 import { vectorizeCgByPages, requestStopVectorization } from '../services/pageVectorizationService';
 import { authMiddleware, adminMiddleware } from '../middleware/auth';
+import { blockOnVercel } from '../utils/vercelGuards';
 
 // -----------------------------------------------------------------------------
 // Routes /policies
@@ -18,7 +19,8 @@ import { authMiddleware, adminMiddleware } from '../middleware/auth';
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max
+  // P0 Vercel : requêtes limitées à 4,5 Mo en Hobby (la validation MIME existe déjà).
+  limits: { fileSize: 4 * 1024 * 1024 }, // 4 MB max
   fileFilter: (_req, file, cb) => {
     if (file.mimetype === 'application/pdf') {
       cb(null, true);
@@ -145,6 +147,7 @@ router.post('/', authMiddleware, upload.single('file'), async (req: any, res) =>
  */
 router.put('/:id', authMiddleware, upload.single('file'), async (req: any, res) => {
   try {
+    blockOnVercel(res); if (res.headersSent) return; // P0 : upload + vectorisation hors Vercel
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ message: 'Invalid policy id' });
 
@@ -533,6 +536,7 @@ router.get('/central-cg', authMiddleware, async (req, res) => {
  */
 router.post('/central-cg', authMiddleware, adminMiddleware, async (req, res) => {
   try {
+    blockOnVercel(res); if (res.headersSent) return;
     console.log('📥 Réception POST /central-cg, body:', JSON.stringify({...req.body, pdfData: req.body.pdfData ? '[PDF DATA]' : undefined}, null, 2));
     
     // Extraction des champs
