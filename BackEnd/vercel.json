@@ -1,1 +1,10 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","builds":[{"src":"api/index.ts","use":"@vercel/node"}],"crons":[{"path":"/api/admin/purge-tokens","schedule":"0 3 * * *"},{"path":"/api/admin/watchdog-check","schedule":"0 4 * * *"}],"functions":{"api/*.ts":{"maxDuration":60}},"rewrites":[{"destination":"/api/index","source":"/(.*)"}],"version":2}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "builds": [{ "src": "api/index.ts", "use": "@vercel/node" }],
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
+  "crons": [
+    { "path": "/api/admin/purge-tokens", "schedule": "0 3 * * *" },
+    { "path": "/api/admin/watchdog-check", "schedule": "0 4 * * *" }
+  ]
+}
