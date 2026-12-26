@@ -99,6 +99,34 @@ export async function initPartnerTables(): Promise<void> {
   }
 }
 
+
+/** Initialise la table insurer_connections (migration 016 — connecteurs assureurs) */
+export async function initInsurerConnectionsTable(): Promise<void> {
+  try {
+    // Enregistrement d'une connexion à un espace assureur — SANS identifiant :
+    // l'utilisateur se connecte lui-même sur le site de l'assureur, BienCouvert
+    // ne voit jamais son mot de passe. Seul le fait de la connexion est tracé
+    // (pour affichage + révocation). Voir docs/connectors.md.
+    await query(`
+      CREATE TABLE IF NOT EXISTS insurer_connections (
+        id            SERIAL PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        insurer_code  VARCHAR(20) NOT NULL,
+        status        VARCHAR(20) NOT NULL DEFAULT 'active',
+        last_sync_at  TIMESTAMPTZ,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        revoked_at    TIMESTAMPTZ
+      )
+    `);
+    await query(`CREATE INDEX IF NOT EXISTS idx_insurer_connections_user ON insurer_connections(user_id)`);
+    await query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_insurer_connections_active
+      ON insurer_connections(user_id, insurer_code) WHERE status = 'active'`);
+    console.log('✅ Table insurer_connections prête');
+  } catch (err: any) {
+    console.error('❌ initInsurerConnectionsTable:', err.message);
+  }
+}
+
 /** Purge automatique des tokens expirés (à appeler périodiquement) */
 export async function purgeExpiredTokens(): Promise<void> {
   try {

@@ -24,6 +24,7 @@ import PrivacyPolicy from './components/PrivacyPolicy';
 import IngestionJobBadge from './components/IngestionJobBadge';
 import CoverageView from './components/CoverageView';
 import MyPersonalContractsPage from './components/MyPersonalContractsPage';
+import ConnectInsurerPage from './components/ConnectInsurerPage';
 import { Policy, Message, User, AppView, UserProfileData, PolicyType } from './types';
 import { authService } from './services/authService';
 import { storageService } from './services/storageService';
@@ -386,13 +387,23 @@ function App() {
                   <span className="text-xs font-black uppercase tracking-widest">Limite atteinte (10 max)</span>
                 </div>
               ) : (
-                <button
-                  onClick={() => setActiveView('add')}
-                  className="flex items-center gap-3 px-6 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black hover:shadow-xl hover:scale-105 transition-all"
-                >
-                  <Sparkles className="w-5 h-5" />
-                  Ajouter des contrats
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setActiveView('connect')}
+                    className="flex items-center gap-2 px-4 py-3 bg-white border-2 border-primary-200 text-primary-700 rounded-2xl font-black hover:border-primary-400 hover:shadow-lg transition-all"
+                    title="Connecter un espace assureur (MAIF, AXA…)"
+                  >
+                    <Zap className="w-5 h-5" />
+                    Connecter un assureur
+                  </button>
+                  <button
+                    onClick={() => setActiveView('add')}
+                    className="flex items-center gap-3 px-6 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black hover:shadow-xl hover:scale-105 transition-all"
+                  >
+                    <Sparkles className="w-5 h-5" />
+                    Ajouter des contrats
+                  </button>
+                </div>
               )}
             </div>
 
@@ -432,6 +443,15 @@ function App() {
                 setPolicies(prev => [policy, ...prev]);
                 console.log('✅ Policy ajoutée au state:', policy);
               }}
+            />
+          </div>
+        );
+      case 'connect':
+        return (
+          <div className="animate-fadeIn">
+            <ConnectInsurerPage
+              onBack={() => setActiveView('policies')}
+              onImported={async () => { try { const p = await storageService.getPolicies(user.id); setPolicies(p); } catch {} }}
             />
           </div>
         );

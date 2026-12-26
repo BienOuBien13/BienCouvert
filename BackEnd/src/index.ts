@@ -15,12 +15,13 @@ import contactRoutes from './routes/contact';
 import partnerRoutes from './routes/partner';
 import sinistreRoutes from './routes/sinistre';
 import adminRoutes from './routes/admin';
+import connectorsRoutes from './routes/connectors';
 import path from 'path';
 import './db';  // Initialisation de la connexion PostgreSQL
 import { initTelemetry } from './telemetry';
 import { initAuditTable } from './services/auditService';
 import { verifySmtpConnection } from './services/emailService';
-import { initPasswordResetsTable, initEmailVerificationsTable, initRdvRequestsTable, initPartnerTables, purgeExpiredTokens } from './services/dbInitService';
+import { initPasswordResetsTable, initEmailVerificationsTable, initRdvRequestsTable, initPartnerTables, initInsurerConnectionsTable, purgeExpiredTokens } from './services/dbInitService';
 
 // -----------------------------------------------------------------------------
 // Point d'entrée principal du serveur backend AssurClair
@@ -299,6 +300,7 @@ app.use('/api/contact', csrfMiddleware, contactRoutes);                      // 
 app.use('/api/partner', csrfMiddleware, partnerRoutes);                      // 🤝 Vue partenaire
 app.use('/api/sinistre', csrfMiddleware, sinistreRoutes);                    // 🛡️ Assistant Sinistre
 app.use('/api/admin', csrfMiddleware, adminRoutes);                          // 🔬 Admin (non-régression, métriques)
+app.use('/api/connectors', csrfMiddleware, connectorsRoutes);                // 🔌 Connexion assistée aux espaces assureurs (flag CONNECTORS_ENABLED, défaut OFF)
 
 // Les routes /api/admin/token-stats sont définies dans admin.ts (authMiddleware + adminMiddleware)
 
@@ -338,6 +340,7 @@ if (process.env.VERCEL !== '1') {
     await initEmailVerificationsTable();
     await initRdvRequestsTable();
     await initPartnerTables();
+    await initInsurerConnectionsTable();
     // Vérification connexion SMTP (non bloquante)
     verifySmtpConnection();
     // Purge quotidienne des tokens expirés
