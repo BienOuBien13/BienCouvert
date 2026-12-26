@@ -219,8 +219,9 @@ router.post('/register', authLimiter, [
       path: '/'
     });
     
+    // 🔒 Sécurité (audit 26/12) : le JWT n'est plus renvoyé dans le body —
+    // cookie httpOnly uniquement, sinon n'importe quel XSS peut voler la session.
     res.json({ 
-      token,  // 📑 DEPRECATED: Envoyé pour compatibilité, utiliser cookie en priorité
       user: { 
         id: newUser.id, 
         email: newUser.email, 
@@ -310,8 +311,9 @@ router.post('/login', authLimiter, [
       path: '/'
     });
     
+    // 🔒 Sécurité (audit 26/12) : le JWT n'est plus renvoyé dans le body —
+    // cookie httpOnly uniquement, sinon n'importe quel XSS peut voler la session.
     res.json({ 
-      token,  // 📑 DEPRECATED: Pour compatibilité
       user: { 
         id: found.id, 
         email: found.email, 
@@ -503,7 +505,7 @@ router.get('/verify-email', async (req, res) => {
 /**
  * Route GET /api/auth/me (protégée)
  * Récupération des informations de l'utilisateur actuellement connecté.
- * Nécessite un token JWT valide dans le header Authorization.
+ * Nécessite un token JWT valide (cookie httpOnly).
  */
 router.get('/me', authMiddleware, async (req: any, res) => {
   try {
@@ -535,12 +537,14 @@ router.get('/me', authMiddleware, async (req: any, res) => {
  * Route PUT /api/auth/me (protégée)
  * Mise à jour des informations de l'utilisateur connecté.
  * Permet de modifier le nom, l'email, le mot de passe et le profil détaillé.
- * Nécessite un token JWT valide dans le header Authorization.
+ * Nécessite un token JWT valide (cookie httpOnly).
  */
 router.put('/me', authMiddleware, async (req: any, res) => {
   try {
-    console.log('📝 PUT /me - User ID:', req.user.id);
-    console.log('📝 Request body:', JSON.stringify(req.body, null, 2));
+    // 🔒 Sécurité (audit 26/12) : ne jamais journaliser le body — il peut
+    // contenir un mot de passe en clair. Noms des champs uniquement.
+    const bodyKeys = Object.keys(req.body?.user ?? req.body ?? {}).filter((k: string) => k !== 'password' && k !== 'currentPassword');
+    console.log('📝 PUT /me - User ID:', req.user.id, '- champs:', bodyKeys.join(','));
     
     const users = await storage.readUsers();
     // Recherche de l'utilisateur par ID extrait du token JWT
@@ -554,7 +558,7 @@ router.put('/me', authMiddleware, async (req: any, res) => {
     
     // Accepte les deux formats : { firstName, ... } (flat) et { user: { firstName, ... } } (wrapped)
     const body = req.body?.user ?? req.body;
-    const { firstName, lastName, email, password, profile, geminiAiConsent } = body;
+    const { firstName, lastName, email, password, currentPassword, profile, geminiAiConsent } = body;
     
     // Mise Ã  jour des champs fournis (ne modifie que les champs prÃ©sents dans la requÃªte)
     // â ️ L'email est une clÃ© unique et ne peut pas Ãªtre modifiÃ© aprÃ¨s crÃ©ation du compte
@@ -578,8 +582,17 @@ router.put('/me', authMiddleware, async (req: any, res) => {
     
     console.log('📝 Updated user data:', { id: user.id, name: user.name, email: user.email, profile: user.profile });
     
-    // Si un nouveau mot de passe est fourni, le hache avant de le stocker
+    // Si un nouveau mot de passe est fourni, exiger le mot de passe actuel
+    // (audit 26/12 : sinon une session volée permet de verrouiller le compte),
+    // puis le hacher avant de le stocker.
     if (password) {
+      if (!currentPassword) {
+        return res.status(400).json({ message: 'Mot de passe actuel requis pour changer de mot de passe' });
+      }
+      const okCurrent = await bcrypt.compare(currentPassword, user.password);
+      if (!okCurrent) {
+        return res.status(400).json({ message: 'Mot de passe actuel incorrect' });
+      }
       console.log('🔒 Hashing new password...');
       user.password = await bcrypt.hash(password, 10);
     }
@@ -596,7 +609,7 @@ router.put('/me', authMiddleware, async (req: any, res) => {
       userEmail: user.email,
       ...getAuditContext(req),
       details: {
-        fields: Object.keys(req.body).filter(k => k !== 'password'),
+        fields: Object.keys(req.body).filter(k => k !== 'password' && k !== 'currentPassword'),
         geminiAiConsentChanged: geminiAiConsent !== undefined
       }
     });
@@ -635,7 +648,7 @@ router.put('/me', authMiddleware, async (req: any, res) => {
  * Route POST /api/auth/renew
  * Renouvelle le token JWT sans re-saisir les identifiants.
  * Accepte l'ancien token depuis le cookie httpOnly OU le header Authorization.
- * Retourne un nouveau token (cookie + body) signé avec le JWT_SECRET actuel.
+ * Renouvelle le cookie httpOnly avec un nouveau token signé avec le JWT_SECRET actuel.
  * Utile quand le secret a été changé ou que le token approche de l'expiration.
  */
 router.post('/renew', authMiddleware, async (req: any, res: any) => {
@@ -655,8 +668,8 @@ router.post('/renew', authMiddleware, async (req: any, res: any) => {
       path: '/'
     });
 
+    // 🔒 Sécurité (audit 26/12) : pas de token dans le body — cookie httpOnly uniquement.
     res.json({
-      token: newToken,
       user: {
         id: user.id,
         email: user.email,

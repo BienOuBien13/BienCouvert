@@ -110,7 +110,8 @@ router.post('/chat/stream', authMiddleware, async (req: any, res) => {
 });
 
 // Endpoint recherche d'infos sur une police via Gemini + Google Search
-router.post('/search-policy', async (req, res) => {
+// 🔒 Sécurité (audit 26/12) : endpoint IA authentifié (évite de brûler le quota Gemini).
+router.post('/search-policy', authMiddleware, async (req, res) => {
   const { provider, type, name } = req.body;
   if (!provider || !type || !name) return res.status(400).json({ message: 'Missing parameters' });
   try {
@@ -124,7 +125,8 @@ router.post('/search-policy', async (req, res) => {
 
 // Endpoint détection de doublons/optimisations entre polices avec profil utilisateur
 // Deux modes : BMAD OptimizerAgent (recommandé) ou legacy geminiService
-router.post('/detect-duplicates', async (req, res) => {
+// 🔒 Sécurité (audit 26/12) : endpoint IA authentifié (évite de brûler le quota Gemini).
+router.post('/detect-duplicates', authMiddleware, async (req, res) => {
   const { policies, profile } = req.body;
   if (!policies || !Array.isArray(policies)) return res.status(400).json({ message: 'Invalid policies' });
   try {
@@ -168,7 +170,8 @@ router.post('/optimize', authMiddleware, async (req: any, res) => {
 });
 
 // Endpoint extraction de contrats depuis texte libre
-router.post('/parse-text', async (req, res) => {
+// 🔒 Sécurité (audit 26/12) : endpoint IA authentifié (évite de brûler le quota Gemini).
+router.post('/parse-text', authMiddleware, async (req, res) => {
   const { text } = req.body;
   if (!text) return res.status(400).json({ message: 'Missing text' });
   try {
@@ -216,7 +219,8 @@ router.post('/index-cg', authMiddleware, adminMiddleware, async (req, res) => {
 });
 
 // Endpoint génération de rapport partageable
-router.post('/generate-report', async (req, res) => {
+// 🔒 Sécurité (audit 26/12) : endpoint IA authentifié (évite de brûler le quota Gemini).
+router.post('/generate-report', authMiddleware, async (req, res) => {
   const { policies, findings } = req.body;
   if (!policies || !Array.isArray(policies)) return res.status(400).json({ message: 'Invalid policies' });
   try {
@@ -229,7 +233,8 @@ router.post('/generate-report', async (req, res) => {
 });
 
 // Endpoint analyse détaillée des garanties d'une police spécifique
-router.post('/coverage-details', async (req, res) => {
+// 🔒 Sécurité (audit 26/12) : endpoint IA authentifié (évite de brûler le quota Gemini).
+router.post('/coverage-details', authMiddleware, async (req, res) => {
   const { policy } = req.body;
   if (!policy) return res.status(400).json({ message: 'Missing policy' });
   try {
