@@ -1,21 +1,28 @@
 // =============================================================================
-// Connecter un assureur — connexion assistée à l'espace client
+// Connecter un assureur — onboarding mobile minimal
 // -----------------------------------------------------------------------------
-// L'utilisateur se connecte LUI-MÊME sur le site de l'assureur (nouvel
-// onglet) : BienCouvert ne voit jamais son mot de passe. Il télécharge ensuite
-// ses documents (conditions particulières, attestations…) et les dépose ici :
-// ils sont détectés automatiquement (assureur, type, formule), dédupliqués
-// (conditions générales déjà en base, document déjà importé) puis chargés
-// dans le pipeline d'ingestion existant — et chaque contrat détecté est créé
-// (ou retrouvé) directement dans son portefeuille, sans ajout manuel.
-// L'import exige le consentement explicite de l'utilisateur (case à cocher).
+// Parcours en 3 étapes maximum, pensé d'abord pour le téléphone : gros boutons
+// tactiles, textes courts, retour immédiat à chaque étape, zéro saisie.
+//   1. Connecter : choisir son assureur, ouvrir son espace client (l'appli
+//      MAIF s'ouvre si elle est installée, sinon le site mobile), se connecter
+//      soi-même — BienCouvert ne voit jamais le mot de passe.
+//   2. Partager : déposer ses PDF (depuis l'appli MAIF : Mes documents ->
+//      Partager -> Fichiers) ou les choisir ici. Une seule case de
+//      consentement, un seul bouton pour lancer la détection.
+//   3. Valider : « X contrats trouvés », un seul bouton pour voir son
+//      portefeuille.
+// Les documents sont détectés automatiquement (assureur, type, formule),
+// dédupliqués (CG déjà en base, document déjà importé) puis chaque contrat
+// détecté est créé (ou retrouvé) directement dans le portefeuille.
+// Les erreurs sont expliquées en langage simple, avec le geste à refaire.
+// L'extension navigateur (bonus bureau) reste accessible en bas de page.
 // Fonctionnalité derrière le feature flag serveur CONNECTORS_ENABLED
 // (403 tant que la validation DPO n'est pas obtenue).
 // =============================================================================
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft, CheckCircle2, ExternalLink, FileText, Link2, Lock,
+  ArrowLeft, Check, CheckCircle2, ExternalLink, FileText, Link2, Lock,
   RefreshCw, ShieldCheck, UploadCloud, XCircle,
 } from 'lucide-react';
 import {
@@ -30,7 +37,9 @@ interface Props {
   onImported?: () => void;
 }
 
-type Step = 'select' | 'guide' | 'import' | 'done';
+type Step = 'connect' | 'deposit' | 'done';
+
+const STEP_LABELS = ['Connecter', 'Partager', 'Valider'];
 
 const DOC_TYPE_LABELS: Record<string, string> = {
   CP: 'Conditions particulières',
@@ -41,8 +50,28 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   AUTRE: 'Document',
 };
 
+/** Traduction des erreurs techniques en langage simple, avec le geste à refaire. */
+function friendlyError(e: any): string {
+  const code = String(e?.code || '');
+  const msg = String(e?.message || '');
+  if (code === 'CONSENT_REQUIRED' || /consent/i.test(msg)) {
+    return 'Cochez « J’autorise » pour lancer la détection.';
+  }
+  if (code === 'CONNECTORS_DISABLED' || e?.status === 403) {
+    return 'Cette fonction est en cours de validation — réessaie plus tard.';
+  }
+  if (/Failed to fetch|NetworkError|network|connexion/i.test(msg)) {
+    return 'Connexion perdue — vérifie ta connexion puis réessaie.';
+  }
+  if (/taille|trop grand|too large|4 ?MB/i.test(msg)) {
+    return 'Un fichier est trop lourd (4 Mo max par document).';
+  }
+  if (msg) return msg;
+  return 'Quelque chose n’a pas marché — réessaie.';
+}
+
 export default function ConnectInsurerPage({ onBack, onImported }: Props) {
-  const [step, setStep] = useState<Step>('select');
+  const [step, setStep] = useState<Step>('connect');
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [selected, setSelected] = useState<ConnectorInfo | null>(null);
   const [connections, setConnections] = useState<ConnectorConnection[]>([]);
@@ -55,6 +84,8 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
   const [consentGiven, setConsentGiven] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const stepIndex = step === 'connect' ? 0 : step === 'deposit' ? 1 : 2;
+
   useEffect(() => {
     (async () => {
       try {
@@ -64,7 +95,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
         if (e?.code === 'CONNECTORS_DISABLED' || e?.status === 403) {
           setDisabledFlag(true);
         } else {
-          setError(e?.message || 'Impossible de charger la liste des assureurs.');
+          setError(friendlyError(e));
         }
       } finally {
         setLoadingList(false);
@@ -75,14 +106,13 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
   const openConnector = async (info: ConnectorInfo) => {
     setError('');
     setSelected(info);
-    setStep('guide');
     try {
       const data = await getConnector(info.code);
       setSelected(data);
       const conns = await listConnections(info.code);
       setConnections(conns.connections || []);
     } catch (e: any) {
-      setError(e?.message || 'Impossible de charger cet assureur.');
+      setError(friendlyError(e));
     }
   };
 
@@ -90,7 +120,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
     if (!list) return;
     const pdfs = Array.from(list).filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
     if (pdfs.length < list.length) {
-      setError('Seuls les fichiers PDF sont acceptés — les autres ont été ignorés.');
+      setError('Seuls les PDF sont acceptés — les autres fichiers ont été ignorés.');
     } else {
       setError('');
     }
@@ -107,7 +137,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
       setStep('done');
       onImported?.();
     } catch (e: any) {
-      setError(e?.message || 'Échec de l’import.');
+      setError(friendlyError(e));
     } finally {
       setLoading(false);
     }
@@ -119,23 +149,33 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
       await revokeConnection(selected.code, connectionId);
       setConnections((prev) => prev.filter((c) => c.id !== connectionId));
     } catch (e: any) {
-      setError(e?.message || 'Impossible de révoquer cette connexion.');
+      setError(friendlyError(e));
     }
   };
 
   const resetSelection = () => {
-    setStep('select');
+    setStep('connect');
     setSelected(null);
     setFiles([]);
     setImportResult(null);
     setConsentGiven(false);
   };
 
+  const retryDeposit = () => {
+    setImportResult(null);
+    setError('');
+    setStep('deposit');
+  };
+
+  const contractsFound = importResult
+    ? new Set(importResult.imported.map((d) => d.policyId).filter(Boolean)).size
+    : 0;
+
   if (loadingList) {
     return (
-      <div className="px-4 pt-6 text-center text-slate-500">
-        <RefreshCw className="w-6 h-6 mx-auto animate-spin" />
-        <p className="mt-2 text-sm">Chargement des assureurs…</p>
+      <div className="px-4 pt-10 text-center text-slate-500">
+        <RefreshCw className="w-8 h-8 mx-auto animate-spin" />
+        <p className="mt-3 text-base">Chargement des assureurs…</p>
       </div>
     );
   }
@@ -143,14 +183,14 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
   if (disabledFlag) {
     return (
       <div className="px-4 pt-6 animate-fadeIn">
-        <button onClick={onBack} className="flex items-center gap-2 text-sm text-slate-500 mb-4">
-          <ArrowLeft className="w-4 h-4" /> Retour au portefeuille
+        <button onClick={onBack} className="flex items-center gap-2 text-base text-slate-500 mb-4 min-h-[44px]">
+          <ArrowLeft className="w-5 h-5" /> Retour au portefeuille
         </button>
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5">
           <div className="flex items-start gap-3">
             <Lock className="w-6 h-6 text-amber-600 shrink-0" />
             <div>
-              <p className="font-bold text-amber-900">Connexion aux assureurs bientôt disponible</p>
+              <p className="font-bold text-amber-900 text-base">Connexion aux assureurs bientôt disponible</p>
               <p className="text-sm text-amber-800 mt-1">
                 Cette fonction est en cours de validation juridique avant son ouverture.
                 En attendant, vous pouvez ajouter vos contrats en déposant vos PDF
@@ -164,234 +204,293 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
   }
 
   return (
-    <div className="px-4 pt-6 space-y-5 animate-fadeIn">
-      <button onClick={onBack} className="flex items-center gap-2 text-sm text-slate-500">
-        <ArrowLeft className="w-4 h-4" /> Retour au portefeuille
+    <div className="px-4 pt-6 pb-10 space-y-5 animate-fadeIn max-w-xl mx-auto">
+      <button onClick={onBack} className="flex items-center gap-2 text-base text-slate-500 min-h-[44px]">
+        <ArrowLeft className="w-5 h-5" /> Retour au portefeuille
       </button>
 
       <div>
-        <h1 className="text-xl font-black text-slate-900 flex items-center gap-2">
-          <Link2 className="w-5 h-5 text-primary-600" /> Connecter un assureur
+        <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
+          <Link2 className="w-6 h-6 text-primary-600" /> Connecter un assureur
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Connectez-vous à votre espace client, téléchargez vos documents, déposez-les ici :
-          BienCouvert détecte vos contrats automatiquement et les ajoute à votre portefeuille.
+        <p className="text-base text-slate-600 mt-1">
+          3 gestes : tu te connectes chez ton assureur, tu partages tes documents,
+          BienCouvert retrouve tes contrats.
         </p>
-        <p className="text-xs text-slate-500 mt-2 flex items-start gap-1.5">
-          <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600" />
-          Vos identifiants ne transitent jamais par BienCouvert : vous les tapez
-          uniquement sur le site de votre assureur.
+        <p className="text-sm text-slate-500 mt-2 flex items-start gap-1.5">
+          <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+          Tes identifiants ne transitent jamais par BienCouvert : tu les tapes
+          uniquement sur le site de ton assureur.
         </p>
       </div>
 
-      {error && (
-        <div className="bg-red-50 border border-red-200 text-red-800 rounded-2xl px-4 py-3 text-sm flex items-start gap-2">
-          <XCircle className="w-5 h-5 shrink-0" /> <span>{error}</span>
-        </div>
-      )}
-
-      {step === 'select' && (
-        <div className="space-y-3">
-          {connectors.map((c) => (
-            <button
-              key={c.code}
-              onClick={() => openConnector(c)}
-              className="w-full text-left bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:border-primary-400 transition-all"
+      {/* Indicateur de progression — 3 étapes */}
+      <ol className="flex items-center gap-1" aria-label="Progression">
+        {STEP_LABELS.map((label, i) => (
+          <li key={label} className="flex-1">
+            <div
+              className={`flex items-center gap-2 rounded-full px-3 py-2 text-sm font-bold ${
+                i < stepIndex
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : i === stepIndex
+                    ? 'bg-primary-600 text-white'
+                    : 'bg-slate-100 text-slate-400'
+              }`}
             >
-              <div className="flex items-center justify-between">
-                <span className="font-black text-slate-900">{c.name}</span>
-                <span className="text-xs font-bold uppercase tracking-widest text-slate-400">
-                  {c.twoFactor === 'sms' ? '2FA par SMS' : c.twoFactor === 'none' ? 'Sans 2FA' : 'Connexion sécurisée'}
-                </span>
-              </div>
-              <p className="text-sm text-slate-600 mt-1">{c.authMethod}</p>
-              <p className="text-xs text-slate-400 mt-1">{c.contractsPageHint}</p>
-            </button>
-          ))}
-          {connectors.length === 0 && (
-            <p className="text-sm text-slate-500">Aucun assureur disponible pour le moment.</p>
-          )}
+              <span className="w-5 h-5 shrink-0 rounded-full bg-white/25 flex items-center justify-center text-xs">
+                {i < stepIndex ? <Check className="w-3.5 h-3.5" /> : i + 1}
+              </span>
+              <span className="truncate">{label}</span>
+            </div>
+          </li>
+        ))}
+      </ol>
+
+      {error && (
+        <div className="bg-red-50 border border-red-200 text-red-800 rounded-2xl px-4 py-3 text-base flex items-start gap-2">
+          <XCircle className="w-5 h-5 shrink-0 mt-0.5" /> <span>{error}</span>
         </div>
       )}
 
-      <ExtensionPairing />
-
-      {step !== 'select' && selected && (
-        <div className="space-y-5">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <h2 className="font-black text-slate-900">{selected.name}</h2>
-              <button onClick={resetSelection} className="text-xs text-slate-500 underline">
-                Changer d’assureur
-              </button>
-            </div>
-
-            {step === 'guide' && (
-              <div className="mt-3 space-y-3">
-                <ol className="space-y-2">
-                  {[...selected.steps].sort((a, b) => a.order - b.order).map((s) => (
-                    <li key={s.order} className="flex gap-3 text-sm">
-                      <span className="w-6 h-6 shrink-0 rounded-full bg-primary-100 text-primary-700 font-black text-xs flex items-center justify-center">{s.order}</span>
-                      <span><strong className="text-slate-900">{s.title}</strong><br /><span className="text-slate-600">{s.detail}</span></span>
-                    </li>
-                  ))}
-                </ol>
-                <a
-                  href={selected.loginUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-sm hover:shadow-xl transition-all"
+      {/* Étape 1 — Connecter */}
+      {step === 'connect' && (
+        <div className="space-y-3">
+          {!selected ? (
+            <>
+              {connectors.map((c) => (
+                <button
+                  key={c.code}
+                  onClick={() => openConnector(c)}
+                  className="w-full text-left bg-white border-2 border-slate-200 rounded-2xl p-5 shadow-sm hover:border-primary-400 active:border-primary-500 transition-all min-h-[72px]"
                 >
-                  Ouvrir mon espace {selected.name} <ExternalLink className="w-4 h-4" />
-                </a>
-                <div>
-                  <button
-                    onClick={() => setStep('import')}
-                    className="mt-2 px-5 py-3 bg-white border-2 border-primary-200 text-primary-700 rounded-2xl font-black text-sm hover:border-primary-400 transition-all"
-                  >
-                    J’ai téléchargé mes documents — les déposer
-                  </button>
-                </div>
-                {selected.notes.length > 0 && (
-                  <div className="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 space-y-1">
-                    {selected.notes.map((n, i) => <p key={i}>• {n}</p>)}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {step === 'import' && (
-              <div className="mt-3 space-y-3">
-                <div
-                  onClick={() => fileInputRef.current?.click()}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => { e.preventDefault(); handleFiles(e.dataTransfer.files); }}
-                  className="border-2 border-dashed border-primary-300 rounded-2xl p-6 text-center cursor-pointer hover:border-primary-500 transition-all"
-                >
-                  <UploadCloud className="w-8 h-8 mx-auto text-primary-500" />
-                  <p className="text-sm font-bold text-slate-800 mt-2">Déposez vos PDF {selected.name} ici</p>
-                  <p className="text-xs text-slate-500">Conditions particulières, attestations, avis d’échéance… (PDF, 10 max)</p>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="application/pdf"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => handleFiles(e.target.files)}
-                  />
-                </div>
-                {files.length > 0 && (
-                  <ul className="space-y-2">
-                    {files.map((f, i) => (
-                      <li key={i} className="flex items-center gap-2 text-sm bg-slate-50 rounded-xl px-3 py-2">
-                        <FileText className="w-4 h-4 text-slate-500 shrink-0" />
-                        <span className="flex-1 truncate">{f.name}</span>
-                        <button onClick={() => setFiles(files.filter((_, j) => j !== i))} className="text-slate-400 hover:text-red-500 text-xs">Retirer</button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <label className="flex items-start gap-2 text-sm bg-slate-50 border border-slate-200 rounded-xl p-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={consentGiven}
-                    onChange={(e) => setConsentGiven(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span className="text-slate-700">
-                    J’autorise BienCouvert à traiter les documents que je télécharge depuis mon espace client {selected.name},
-                    pour détecter et analyser mes contrats. Mes identifiants {selected.name} ne sont jamais transmis.
-                  </span>
-                </label>
-                <div className="flex gap-2">
-                  <button onClick={() => setStep('guide')} className="px-4 py-3 bg-white border border-slate-200 rounded-2xl font-bold text-sm">Retour</button>
-                  <button
-                    onClick={handleImport}
-                    disabled={files.length === 0 || loading || !consentGiven}
-                    className="flex-1 px-4 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-sm disabled:opacity-50"
-                  >
-                    {loading ? 'Analyse en cours…' : `Détecter et charger ${files.length} document${files.length > 1 ? 's' : ''}`}
-                  </button>
-                </div>
-                {!consentGiven && files.length > 0 && (
-                  <p className="text-xs text-slate-500">Cochez la case de consentement ci-dessus pour lancer la détection.</p>
-                )}
-              </div>
-            )}
-
-            {step === 'done' && importResult && (
-              <div className="mt-3 space-y-3">
-                <p className="font-bold text-emerald-700 flex items-center gap-2">
-                  <CheckCircle2 className="w-5 h-5" /> {importResult.imported.length} document{importResult.imported.length > 1 ? 's' : ''} chargé{importResult.imported.length > 1 ? 's' : ''}
-                </p>
-                {importResult.imported.map((doc) => (
-                  <div key={doc.fileName} className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-sm">
-                    <p className="font-bold text-slate-900">{doc.fileName}</p>
-                    <p className="text-slate-700">
-                      Détecté : {DOC_TYPE_LABELS[doc.classification.documentType] ?? doc.classification.documentType}
-                      {doc.classification.insuranceTypeLabel ? ` — ${doc.classification.insuranceTypeLabel}` : ''}
-                      {doc.classification.formula ? ` — Formule ${doc.classification.formula}` : ''}
-                    </p>
-                    {doc.classification.contractNumber && (
-                      <p className="text-slate-500 text-xs">N° de contrat : {doc.classification.contractNumber}</p>
-                    )}
-                    {doc.alreadyPresent && doc.alreadyPresentKind === 'central_cg' && (
-                      <p className="text-emerald-700 text-xs mt-1">Conditions générales déjà dans notre base — rattachée à votre contrat, pas de nouvel import.</p>
-                    )}
-                    {doc.alreadyPresent && doc.alreadyPresentKind === 'user_cg' && (
-                      <p className="text-emerald-700 text-xs mt-1">Document déjà importé précédemment — rattaché à votre contrat, sans doublon.</p>
-                    )}
-                    {doc.policyCreated && doc.policyId && (
-                      <p className="text-emerald-700 text-xs mt-1">Contrat créé dans votre portefeuille.</p>
-                    )}
-                    {doc.policyId && !doc.policyCreated && (
-                      <p className="text-slate-500 text-xs mt-1">Contrat déjà présent dans votre portefeuille.</p>
-                    )}
-                    {doc.policyNote && (
-                      <p className="text-amber-700 text-xs mt-1">{doc.policyNote}</p>
-                    )}
-                    {doc.classification.confidence < 0.5 && (
-                      <p className="text-amber-700 text-xs mt-1">Détection incertaine — vérifiez le contrat dans votre portefeuille.</p>
-                    )}
-                  </div>
-                ))}
-                {importResult.skipped.map((s) => (
-                  <div key={s.fileName} className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm">
-                    <p className="font-bold text-slate-900">{s.fileName} — non importé</p>
-                    <p className="text-amber-800">{s.reason}</p>
-                  </div>
-                ))}
-                <p className="text-xs text-slate-500">
-                  Vos contrats détectés ont été créés (ou retrouvés) dans votre portefeuille.
-                  Vos documents sont en cours d’analyse : les garanties apparaîtront dans chaque contrat.
-                </p>
-                <button onClick={onBack} className="px-5 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-sm">
-                  Voir mon portefeuille
+                  <span className="font-black text-lg text-slate-900">{c.name}</span>
+                  <span className="block text-sm text-slate-600 mt-0.5">{c.authMethod}</span>
+                </button>
+              ))}
+              {connectors.length === 0 && (
+                <p className="text-base text-slate-500">Aucun assureur disponible pour le moment.</p>
+              )}
+            </>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-black text-lg text-slate-900">{selected.name}</h2>
+                <button onClick={resetSelection} className="text-sm text-slate-500 underline min-h-[44px] px-2">
+                  Changer
                 </button>
               </div>
-            )}
-          </div>
-
-          {connections.length > 0 && step !== 'done' && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-              <h3 className="font-bold text-slate-900 text-sm">Connexions enregistrées</h3>
-              {connections.filter((c) => c.status === 'active').map((c) => (
-                <div key={c.id} className="flex items-center justify-between text-sm mt-2">
-                  <span className="text-slate-600">
-                    Connecté le {new Date(c.created_at).toLocaleDateString('fr-FR')}
-                    {c.last_sync_at ? ` — dernière synchro le ${new Date(c.last_sync_at).toLocaleDateString('fr-FR')}` : ''}
-                  </span>
-                  <button onClick={() => handleRevoke(c.id)} className="text-xs text-red-600 underline">Révoquer</button>
-                </div>
-              ))}
-              <p className="text-xs text-slate-400 mt-2">
-                La révocation supprime l’enregistrement côté BienCouvert. Pensez aussi à vous
-                déconnecter sur le site de votre assureur.
+              <a
+                href={selected.loginUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 w-full min-h-[60px] px-5 py-4 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-lg hover:shadow-xl active:scale-[0.99] transition-all"
+              >
+                Ouvrir mon espace {selected.name} <ExternalLink className="w-5 h-5" />
+              </a>
+              <p className="text-base text-slate-600">
+                Connecte-toi, puis ouvre « Mes documents » — c’est là que sont tes contrats.
               </p>
+              {selected.contractsPageHint && (
+                <p className="text-sm text-slate-500">{selected.contractsPageHint}</p>
+              )}
+              <button
+                onClick={() => setStep('deposit')}
+                className="w-full min-h-[60px] px-5 py-4 bg-white border-2 border-primary-300 text-primary-700 rounded-2xl font-black text-lg hover:border-primary-500 active:scale-[0.99] transition-all"
+              >
+                J’ai mes documents →
+              </button>
+              {selected.notes.length > 0 && (
+                <details className="text-sm text-slate-500">
+                  <summary className="cursor-pointer min-h-[44px] flex items-center">Bon à savoir</summary>
+                  <div className="bg-slate-50 rounded-xl p-3 space-y-1 mt-1">
+                    {selected.notes.map((n, i) => <p key={i}>• {n}</p>)}
+                  </div>
+                </details>
+              )}
             </div>
           )}
         </div>
       )}
+
+      {/* Étape 2 — Partager */}
+      {step === 'deposit' && selected && (
+        <div className="space-y-4">
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); handleFiles(e.dataTransfer.files); }}
+            className="border-2 border-dashed border-primary-300 rounded-2xl px-4 py-10 text-center cursor-pointer hover:border-primary-500 active:border-primary-500 transition-all bg-white min-h-[168px] flex flex-col items-center justify-center"
+          >
+            <UploadCloud className="w-10 h-10 mx-auto text-primary-500" />
+            <p className="text-lg font-bold text-slate-800 mt-3">Touchez pour choisir vos PDF</p>
+            <p className="text-sm text-slate-500 mt-1">
+              Depuis l’appli {selected.name} : Mes documents → Partager → Enregistrer dans Fichiers, puis revenez ici.
+            </p>
+            <p className="text-xs text-slate-400 mt-1">PDF uniquement, 10 max.</p>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              multiple
+              className="hidden"
+              onChange={(e) => handleFiles(e.target.files)}
+            />
+          </div>
+
+          {files.length > 0 && (
+            <ul className="space-y-2">
+              {files.map((f, i) => (
+                <li key={i} className="flex items-center gap-2 text-base bg-white border border-slate-200 rounded-xl px-3 py-3">
+                  <FileText className="w-5 h-5 text-slate-500 shrink-0" />
+                  <span className="flex-1 truncate">{f.name}</span>
+                  <button
+                    onClick={() => setFiles(files.filter((_, j) => j !== i))}
+                    className="text-slate-400 hover:text-red-500 text-sm min-h-[44px] px-2"
+                  >
+                    Retirer
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <label className="flex items-start gap-3 text-base bg-white border border-slate-200 rounded-2xl p-4 cursor-pointer min-h-[64px]">
+            <input
+              type="checkbox"
+              checked={consentGiven}
+              onChange={(e) => setConsentGiven(e.target.checked)}
+              className="mt-1 w-6 h-6 shrink-0 accent-primary-600"
+            />
+            <span className="text-slate-700">
+              J’autorise BienCouvert à traiter mes documents {selected.name} pour retrouver mes contrats.
+            </span>
+          </label>
+
+          <button
+            onClick={handleImport}
+            disabled={files.length === 0 || loading || !consentGiven}
+            className="w-full min-h-[60px] px-5 py-4 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-lg disabled:opacity-50 active:scale-[0.99] transition-all"
+          >
+            {loading ? 'Analyse en cours…' : `Détecter mes contrats (${files.length})`}
+          </button>
+          {!consentGiven && files.length > 0 && (
+            <p className="text-sm text-slate-500 text-center">Cochez « J’autorise » ci-dessus pour lancer la détection.</p>
+          )}
+          <button onClick={() => setStep('connect')} className="w-full text-base text-slate-500 min-h-[44px]">
+            ← Retour
+          </button>
+        </div>
+      )}
+
+      {/* Étape 3 — Valider */}
+      {step === 'done' && importResult && (
+        <div className="space-y-4">
+          {importResult.imported.length === 0 ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 space-y-3">
+              <p className="font-bold text-lg text-amber-900 flex items-center gap-2">
+                <XCircle className="w-6 h-6 shrink-0" /> Aucun document reconnu
+              </p>
+              <p className="text-base text-amber-800">
+                Vérifie que tes PDF viennent bien de « Mes documents » de ton assureur,
+                puis recommence.
+              </p>
+              {importResult.skipped.map((s) => (
+                <p key={s.fileName} className="text-sm text-amber-800">
+                  {s.fileName} — {s.reason}
+                </p>
+              ))}
+              <button
+                onClick={retryDeposit}
+                className="w-full min-h-[60px] px-5 py-4 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-lg active:scale-[0.99] transition-all"
+              >
+                Réessayer
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 text-center">
+                <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-600" />
+                <p className="font-black text-xl text-emerald-800 mt-2">
+                  {contractsFound > 0
+                    ? `${contractsFound} contrat${contractsFound > 1 ? 's' : ''} trouvé${contractsFound > 1 ? 's' : ''}`
+                    : `${importResult.imported.length} document${importResult.imported.length > 1 ? 's' : ''} chargé${importResult.imported.length > 1 ? 's' : ''}`}
+                </p>
+                <p className="text-base text-emerald-700 mt-1">Ils sont dans votre portefeuille.</p>
+              </div>
+              {importResult.imported.map((doc) => (
+                <div key={doc.fileName} className="bg-white border border-slate-200 rounded-2xl p-4">
+                  <p className="font-bold text-base text-slate-900 truncate">{doc.fileName}</p>
+                  <p className="text-sm text-slate-700 mt-0.5">
+                    {DOC_TYPE_LABELS[doc.classification.documentType] ?? doc.classification.documentType}
+                    {doc.classification.insuranceTypeLabel ? ` — ${doc.classification.insuranceTypeLabel}` : ''}
+                    {doc.classification.formula ? ` — ${doc.classification.formula}` : ''}
+                  </p>
+                  {doc.classification.contractNumber && (
+                    <p className="text-slate-500 text-sm">N° de contrat : {doc.classification.contractNumber}</p>
+                  )}
+                  {doc.alreadyPresent && doc.alreadyPresentKind === 'central_cg' && (
+                    <p className="text-emerald-700 text-sm mt-1">Conditions générales déjà dans notre base — rattachée à votre contrat.</p>
+                  )}
+                  {doc.alreadyPresent && doc.alreadyPresentKind === 'user_cg' && (
+                    <p className="text-emerald-700 text-sm mt-1">Document déjà importé — rattaché à votre contrat, sans doublon.</p>
+                  )}
+                  {doc.classification.confidence < 0.5 && (
+                    <p className="text-amber-700 text-sm mt-1">Détection incertaine — vérifiez le contrat dans votre portefeuille.</p>
+                  )}
+                </div>
+              ))}
+              {importResult.skipped.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4">
+                  {importResult.skipped.map((s) => (
+                    <p key={s.fileName} className="text-sm text-amber-800">
+                      {s.fileName} — non importé : {s.reason}
+                    </p>
+                  ))}
+                </div>
+              )}
+              <p className="text-sm text-slate-500 text-center">
+                Vos documents sont en cours d’analyse : les garanties apparaîtront dans chaque contrat.
+              </p>
+              <button
+                onClick={onBack}
+                className="w-full min-h-[60px] px-5 py-4 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-lg active:scale-[0.99] transition-all"
+              >
+                Voir mon portefeuille
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Connexions enregistrées */}
+      {connections.length > 0 && step !== 'done' && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+          <h3 className="font-bold text-slate-900 text-base">Connexions enregistrées</h3>
+          {connections.filter((c) => c.status === 'active').map((c) => (
+            <div key={c.id} className="flex items-center justify-between text-sm mt-2 gap-2">
+              <span className="text-slate-600">
+                Connecté le {new Date(c.created_at).toLocaleDateString('fr-FR')}
+                {c.last_sync_at ? ` — dernière synchro le ${new Date(c.last_sync_at).toLocaleDateString('fr-FR')}` : ''}
+              </span>
+              <button onClick={() => handleRevoke(c.id)} className="text-sm text-red-600 underline min-h-[44px] px-2 shrink-0">Révoquer</button>
+            </div>
+          ))}
+          <p className="text-xs text-slate-400 mt-2">
+            La révocation supprime l’enregistrement côté BienCouvert. Pensez aussi à vous
+            déconnecter sur le site de votre assureur.
+          </p>
+        </div>
+      )}
+
+      {/* Bonus bureau : extension navigateur (repliée par défaut sur mobile) */}
+      <details className="bg-white border border-slate-200 rounded-2xl shadow-sm">
+        <summary className="cursor-pointer px-5 py-4 font-bold text-base text-slate-800 min-h-[56px] flex items-center">
+          Sur ordinateur : synchroniser avec l’extension
+        </summary>
+        <div className="px-2 pb-2">
+          <ExtensionPairing />
+        </div>
+      </details>
     </div>
   );
 }
