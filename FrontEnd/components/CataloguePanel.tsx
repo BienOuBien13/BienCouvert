@@ -70,7 +70,6 @@ interface CatalogueJob {
 // ─── Constantes ───────────────────────────────────────────────────────────────
 
 const API   = API_URL;
-const TOKEN = () => localStorage.getItem('assurclair_token') || '';
 
 const DOC_TYPES = ['CG', 'IPID', 'notice', 'tableau_garanties'];
 const DOC_TYPE_LABELS: Record<string, string> = {
@@ -142,7 +141,8 @@ export default function CataloguePanel() {
   const [stopping,        setStopping]        = useState(false);
   const [cancellingEntry, setCancellingEntry] = useState<number | null>(null); // catalogue_id en cours d'annulation
 
-  const hdrs = { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN()}` };
+  // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
+  const hdrs = { 'Content-Type': 'application/json' };
 
   const loadMatrix = useCallback(async () => {
     setLoading(true);
@@ -152,7 +152,7 @@ export default function CataloguePanel() {
       if (filterType)    params.set('insurance_type_code', filterType);
       if (filterStatus)  params.set('matrix_status',       filterStatus);
       const qs  = params.toString() ? `?${params}` : '';
-      const res = await fetch(`${API}/api/admin/catalogue/matrix${qs}`, { headers: hdrs });
+      const res = await fetch(`${API}/api/admin/catalogue/matrix${qs}`, { headers: hdrs, credentials: 'include' });
       if (res.ok) setData(await res.json());
     } catch { /* silencieux */ }
     setLoading(false);
@@ -160,14 +160,14 @@ export default function CataloguePanel() {
 
   const loadScope = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/api/admin/cg-ingestion/scope`, { headers: hdrs });
+      const res = await fetch(`${API}/api/admin/cg-ingestion/scope`, { headers: hdrs, credentials: 'include' });
       if (res.ok) setScope(await res.json());
     } catch { /* silencieux */ }
   }, []);
 
   const loadWatchdog = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/api/admin/catalogue/watchdog`, { headers: hdrs });
+      const res = await fetch(`${API}/api/admin/catalogue/watchdog`, { headers: hdrs, credentials: 'include' });
       if (res.ok) { const d = await res.json(); setWatchdogRunning(d.running); }
     } catch { /* silencieux */ }
   }, []);
@@ -187,7 +187,7 @@ export default function CataloguePanel() {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = setInterval(async () => {
       try {
-        const res = await fetch(`${API}/api/admin/catalogue/job/${activeJobId}`, { headers: hdrs });
+        const res = await fetch(`${API}/api/admin/catalogue/job/${activeJobId}`, { headers: hdrs, credentials: 'include' });
         if (res.ok) {
           const job: CatalogueJob = await res.json();
           setJobData(job);

@@ -73,7 +73,6 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 const TERMINAL: EntryStep[] = ['done', 'error', 'cancelled'];
 
 const API   = (import.meta as any).env?.VITE_API_URL ?? '';
-const TOKEN = () => localStorage.getItem('assurclair_token') || '';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -107,7 +106,8 @@ export default function IngestionMonitorPanel() {
     if (!silent) setLoading(true);
     try {
       const res = await fetch(`${API}/api/admin/catalogue/jobs`, {
-        headers: { Authorization: `Bearer ${TOKEN()}` },
+        // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
+        credentials: 'include',
       });
       if (res.ok) {
         const data: CatalogueJob[] = await res.json();
@@ -150,7 +150,7 @@ export default function IngestionMonitorPanel() {
       await fetch(`${API}/api/admin/catalogue/job/${jobId}/stop`, {
         method: 'POST',
         credentials: 'include',
-        headers: { Authorization: `Bearer ${TOKEN()}`, ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
+        headers: { ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
       });
       setTimeout(() => loadJobs(true), 500);
     } finally {
@@ -164,7 +164,7 @@ export default function IngestionMonitorPanel() {
       await fetch(`${API}/api/admin/catalogue/job/${jobId}/cancel-entry/${catalogueId}`, {
         method: 'POST',
         credentials: 'include',
-        headers: { Authorization: `Bearer ${TOKEN()}`, ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
+        headers: { ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
       });
     } catch { /* best-effort */ }
   }, []);

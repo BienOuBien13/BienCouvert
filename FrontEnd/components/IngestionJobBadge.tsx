@@ -27,7 +27,6 @@ interface CatalogueJob {
 export const INGESTION_JOB_LS_KEY = 'ingestion_active_job_id';
 
 const API   = (import.meta as any).env?.VITE_API_URL ?? '';
-const TOKEN = () => localStorage.getItem('assurclair_token') || '';
 
 // ─── Composant ────────────────────────────────────────────────────────────────
 
@@ -71,7 +70,8 @@ export default function IngestionJobBadge() {
     const poll = async () => {
       try {
         const res = await fetch(`${API}/api/admin/catalogue/job/${jobId}`, {
-          headers: { Authorization: `Bearer ${TOKEN()}` },
+          // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
+          credentials: 'include',
         });
         if (res.status === 404) { dismiss(); return; }
         if (!res.ok) return;
