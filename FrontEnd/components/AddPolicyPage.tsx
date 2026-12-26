@@ -278,7 +278,6 @@ const AddPolicyPage: React.FC<AddPolicyPageProps> = ({ onCancel, onAdd }) => {
     setError('');
 
     try {
-      const token = localStorage.getItem('assurclair_token');
       const csrfRes = await fetch(`${API_URL}/api/csrf-token`, { credentials: 'include' });
       const { csrfToken } = await csrfRes.json();
       
@@ -297,7 +296,6 @@ const AddPolicyPage: React.FC<AddPolicyPageProps> = ({ onCancel, onAdd }) => {
         method: 'POST',
         headers: {
           'X-CSRF-Token': csrfToken,
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: formData,
         credentials: 'include'
@@ -330,7 +328,7 @@ const AddPolicyPage: React.FC<AddPolicyPageProps> = ({ onCancel, onAdd }) => {
           try {
             const statusRes = await fetch(`${API_URL}/api/cg/user/status/${cgId}`, {
               credentials: 'include',
-              headers: token ? { Authorization: `Bearer ${token}` } : {}
+              headers: {}
             });
 
             if (statusRes.status === 429) {
@@ -365,7 +363,7 @@ const AddPolicyPage: React.FC<AddPolicyPageProps> = ({ onCancel, onAdd }) => {
                 fetch(`${API_URL}/api/cg/user/promote-to-central/${cgId}`, {
                   method: 'POST',
                   credentials: 'include',
-                  headers: token ? { Authorization: `Bearer ${token}` } : {}
+                  headers: {}
                 }).catch(e => console.warn('[promote-to-central] non-bloquant:', e));
               }
               resolve();
@@ -406,7 +404,6 @@ const AddPolicyPage: React.FC<AddPolicyPageProps> = ({ onCancel, onAdd }) => {
     setError('');
 
     try {
-      const token = localStorage.getItem('assurclair_token');
       const csrfRes = await fetch(`${API_URL}/api/csrf-token`, { credentials: 'include' });
       const { csrfToken } = await csrfRes.json();
 
@@ -426,8 +423,7 @@ const AddPolicyPage: React.FC<AddPolicyPageProps> = ({ onCancel, onAdd }) => {
           headers: { 
             'Content-Type': 'application/json',
             'X-CSRF-Token': csrfToken,
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
+            },
           body: JSON.stringify({
             userId: userId,
             name: subTypesToCreate.length > 1 && subTypeCode
