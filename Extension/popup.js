@@ -78,7 +78,8 @@ async function refresh() {
   $('device-info').innerHTML =
     `Associée au compte <strong>${escapeHtml(device.userEmail || '')}</strong>` +
     (device.expiresAt ? `<br>Association valable jusqu’au ${escapeHtml(new Date(device.expiresAt).toLocaleDateString('fr-FR'))}` : '') +
-    (state.lastSync ? `<br>Dernière synchronisation : ${escapeHtml(fmtDate(state.lastSync))}` : '');
+    (state.lastSync ? `<br>Dernière synchronisation : ${escapeHtml(fmtDate(state.lastSync))}` : '') +
+    (state.lastAutoScanAt ? `<br>Dernière vérification : ${escapeHtml(fmtDate(state.lastAutoScanAt))}` : '');
 
   // Consentement + réglages
   const consent = state.consent || { granted: false };
@@ -94,14 +95,20 @@ async function refresh() {
 
   // Statut de l'envoi automatique
   const status = $('auto-status');
+  const todayKey = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
   if (consent.granted !== true) {
     status.innerHTML = '<span class="warn">Envoi automatique : coupé (consentement non accordé).</span>';
+  } else if (state.quotaDay === todayKey) {
+    status.innerHTML = '<span class="warn">Envoi automatique : quota du jour atteint — les nouveaux documents seront repris demain à 9h.</span>';
   } else if (settings.autoSend === false) {
     status.innerHTML = '<span class="warn">Envoi automatique : en pause (réglage désactivé).</span>';
   } else if (state.backoffUntil && new Date(state.backoffUntil).getTime() > Date.now()) {
     status.innerHTML = `<span class="warn">Envoi automatique : en pause temporaire (erreur récente, reprise vers ${escapeHtml(fmtDate(state.backoffUntil))}).</span>`;
   } else {
-    status.innerHTML = '<span class="ok">Envoi automatique : actif — vérification toutes les 5 min sur vos onglets maif.fr.</span>';
+    status.innerHTML = '<span class="ok">Envoi automatique : actif — vérification à chaque page MAIF visitée (au plus 1 fois par heure et par page) et toutes les 5 min.</span>';
   }
 
   renderPending(state.pending || []);

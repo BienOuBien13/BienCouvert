@@ -36,6 +36,13 @@ export interface ConnectorFileInput {
   buffer: Buffer;
   originalname: string;
   mimetype: string;
+  /**
+   * URL d'origine du document (extension navigateur / navigateur intégré).
+   * Sert à alimenter l'inventaire insurer_documents (clé url_hash) : sans
+   * elle, le versionnement par URL est impossible et l'inventaire n'est
+   * pas mis à jour (l'import lui-même n'en dépend pas).
+   */
+  sourceUrl?: string | null;
 }
 
 export interface ImportedDocument {
@@ -57,6 +64,16 @@ export interface ImportedDocument {
   policyCreated?: boolean;
   /** Raison pour laquelle aucun contrat n'a été créé (ex. limite de 10 atteinte). */
   policyNote?: string | null;
+  /**
+   * SHA-256 du contenu (NOUVEAU, v0.2.1) : permet aux appelants (route
+   * inapp, route extension) de mettre à jour l'inventaire
+   * insurer_documents — version_no + 1 quand le contenu change pour la
+   * même URL — sans re-lire le fichier. Sans lui, `updated` n'était
+   * jamais émis (voir routes/inapp.ts).
+   */
+  sha256?: string | null;
+  /** URL d'origine, telle que fournie par l'appelant (inventaire). */
+  sourceUrl?: string | null;
 }
 
 export interface SkippedDocument {
@@ -68,6 +85,12 @@ export interface ImportResult {
   insurerCode: string;
   imported: ImportedDocument[];
   skipped: SkippedDocument[];
+  /**
+   * true quand le plafond automatique du jour a été atteint pendant cet
+   * import (certains fichiers sont en `skipped` avec la raison quota) :
+   * l'appelant (extension) doit s'arrêter jusqu'à demain.
+   */
+  quotaHit?: boolean;
 }
 
 export interface ImportDeps {
@@ -97,6 +120,20 @@ export interface ImportOptions {
 
 const MAX_FILES = 10;
 const MAX_POLICIES_PER_USER = 10;
+/**
+ * Plafond automatique journalier (v0.2.1, garde-fou quota Gemini gratuit :
+ * 1 000 embeddings/jour partagés avec l'ingestion centrale). Ne s'applique
+ * qu'aux sources automatiques (extension `:auto`, navigateur intégré) :
+ * un envoi manuel explicite n'est jamais plafonné. Les documents déjà
+ * présents (déduplication) ne comptent pas — seuls les nouveaux documents
+ * (pipeline = coût embeddings + Vision) consomment le plafond.
+ */
+const DAILY_AUTO_FILE_CAP = 10;
+/** Une source est-elle automatique (plafonnée) ? */
+function isAutoSource(source: string | undefined): boolean {
+  const s = source ?? '';
+  return s.endsWith(':auto') || s === 'inapp:mai01';
+}
 
 function isPdf(file: ConnectorFileInput): boolean {
   return file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname);
@@ -374,6 +411,90 @@ async function insertUserCg(
 }
 
 /**
+ * Alimente l'inventaire insurer_documents (migration 028, v0.2.1).
+ * Clé : (user_id, url_hash) — l'URL normalisée, pas le SHA-256 : deux
+ * versions d'un même document ont des contenus légèrement différents
+ * (nouvelle date d'émission, régénération) mais la même URL.
+ *   - URL jamais vue → version 1, statut 'new'.
+ *   - Même URL, SHA-256 différent → version_no + 1, previous_sha256
+ *     conservé, statut 'updated' (c'est ici que 'updated' est décidé).
+ *   - Même URL, même SHA-256 → statut 'known', dates de vue mises à jour.
+ * Best-effort (table absente si migration 028 non appliquée, ou URL non
+ * fournie par l'appelant) : l'inventaire ne fait jamais échouer l'import.
+ */
+async function recordInsurerDocument(
+  deps: ImportDeps,
+  opts: { userId: number; insurerCode: string; source?: string },
+  doc: {
+    sourceUrl: string | null | undefined;
+    fileName: string;
+    documentType: string;
+    title?: string | null;
+    contractNumber?: string | null;
+    sha256: string | null;
+    fileSize?: number | null;
+    userCgId: number | null;
+    policyId: number | null;
+  }
+): Promise<void> {
+  const rawUrl = (doc.sourceUrl || '').trim();
+  if (!rawUrl) return;
+  try {
+    const urlHash = createHash('sha256').update(rawUrl, 'utf8').digest('hex');
+    const existing = await deps.query(
+      `SELECT id, sha256, version_no FROM insurer_documents WHERE user_id = $1 AND url_hash = $2`,
+      [opts.userId, urlHash]
+    );
+    if (existing.rows.length === 0) {
+      await deps.query(
+        `INSERT INTO insurer_documents
+           (user_id, insurer_code, contract_number, document_url, url_hash,
+            file_name, document_type, title, sha256, file_size, version_no, status, source, user_cg_id, policy_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, 'new', $11, $12, $13)`,
+        [
+          opts.userId,
+          opts.insurerCode,
+          doc.contractNumber ?? null,
+          rawUrl,
+          urlHash,
+          doc.fileName.slice(0, 255),
+          (doc.documentType || 'AUTRE').slice(0, 32),
+          doc.title ? doc.title.slice(0, 500) : null,
+          doc.sha256 ?? null,
+          doc.fileSize ?? null,
+          opts.source ?? `extension:${opts.insurerCode.toLowerCase()}`,
+          doc.userCgId ?? null,
+          doc.policyId ?? null,
+        ]
+      );
+      return;
+    }
+    const prev = existing.rows[0];
+    if (doc.sha256 && prev.sha256 && doc.sha256 !== prev.sha256) {
+      await deps.query(
+        `UPDATE insurer_documents
+            SET previous_sha256 = $2, sha256 = $3, version_no = version_no + 1,
+                status = 'updated', retrieved_at = NOW(), last_seen_at = NOW(),
+                file_size = $4, user_cg_id = $5, policy_id = $6
+          WHERE id = $1`,
+        [prev.id, prev.sha256, doc.sha256, doc.fileSize ?? null, doc.userCgId ?? null, doc.policyId ?? null]
+      );
+    } else {
+      await deps.query(
+        `UPDATE insurer_documents
+            SET last_seen_at = NOW(), retrieved_at = NOW(), status = 'known',
+                sha256 = COALESCE($2, sha256), file_size = COALESCE($3, file_size),
+                user_cg_id = COALESCE($4, user_cg_id), policy_id = COALESCE($5, policy_id)
+          WHERE id = $1`,
+        [prev.id, doc.sha256 ?? null, doc.fileSize ?? null, doc.userCgId ?? null, doc.policyId ?? null]
+      );
+    }
+  } catch (err: any) {
+    console.warn('⚠️ [connectors] inventaire non mis à jour :', err?.message);
+  }
+}
+
+/**
  * Enregistre la connexion (sans identifiant). Best-effort : si la table
  * insurer_connections n'existe pas encore (migration 016 non appliquée),
  * l'import continue — un avertissement est journalisé.
@@ -439,6 +560,27 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
 
   // Migration 016 auto-appliquée au premier import (best-effort).
   await ensureInsurerConnectionsTable(deps);
+
+  // Plafond automatique du jour (v0.2.1) : combien de nouveaux documents
+  // cet utilisateur a-t-il déjà importés automatiquement aujourd'hui ?
+  // (user_cg créés aujourd'hui avec une source automatique — les doublons
+  // et les rattachements à la base centrale ne coûtent rien et ne comptent pas.)
+  const autoCapped = isAutoSource(opts.source);
+  let autoUsedToday = 0;
+  let quotaHit = false;
+  if (autoCapped) {
+    try {
+      const counted = await deps.query(
+        `SELECT COUNT(*) AS cnt FROM user_cg
+          WHERE owner = $1 AND created_at >= CURRENT_DATE
+            AND (metadata->>'source' LIKE '%:auto' OR metadata->>'source' = 'inapp:mai01')`,
+        [opts.userEmail]
+      );
+      autoUsedToday = parseInt(counted.rows[0]?.cnt ?? '0', 10);
+    } catch {
+      autoUsedToday = 0; // compteur indisponible : on n'applique pas le plafond à l'aveugle
+    }
+  }
 
   const imported: ImportedDocument[] = [];
   const skipped: SkippedDocument[] = [];
@@ -506,7 +648,24 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
             policyId: policy.policyId,
             policyCreated: policy.created,
             policyNote: policy.note,
+            sha256,
+            sourceUrl: file.sourceUrl ?? null,
           });
+          await recordInsurerDocument(
+            deps,
+            { userId: opts.userId, insurerCode, source: opts.source },
+            {
+              sourceUrl: file.sourceUrl ?? null,
+              fileName: file.originalname,
+              documentType: classification.documentType,
+              title: classification.insuranceTypeLabel,
+              contractNumber: classification.contractNumber,
+              sha256,
+              fileSize: file.buffer.length,
+              userCgId: null,
+              policyId: policy.policyId,
+            }
+          );
           continue;
         }
       }
@@ -536,13 +695,44 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
             policyId: policy.policyId,
             policyCreated: policy.created,
             policyNote: policy.note,
+            sha256,
+            sourceUrl: file.sourceUrl ?? null,
           });
+          await recordInsurerDocument(
+            deps,
+            { userId: opts.userId, insurerCode, source: opts.source },
+            {
+              sourceUrl: file.sourceUrl ?? null,
+              fileName: file.originalname,
+              documentType: classification.documentType,
+              title: classification.insuranceTypeLabel,
+              contractNumber: classification.contractNumber,
+              sha256,
+              fileSize: file.buffer.length,
+              userCgId: dupId,
+              policyId: policy.policyId,
+            }
+          );
           continue;
         }
       }
 
+      // Plafond automatique du jour (v0.2.1) : au-delà de DAILY_AUTO_FILE_CAP
+      // nouveaux documents, on reporte à demain au lieu de saturer le quota
+      // Gemini gratuit (embeddings 1 000 req/jour, partagé avec l'ingestion
+      // centrale). Les doublons et rattachements ci-dessus ne comptent pas.
+      if (autoCapped && autoUsedToday >= DAILY_AUTO_FILE_CAP) {
+        quotaHit = true;
+        skipped.push({
+          fileName: file.originalname,
+          reason: `Quota automatique du jour atteint (${DAILY_AUTO_FILE_CAP} documents/jour) — le document sera repris demain.`,
+        });
+        continue;
+      }
+
       // 3. Nouveau document : insertion + pipeline, puis création du contrat.
       const userCgId = await insertUserCg(deps, opts, file, classification, sha256);
+      autoUsedToday++;
       // Pipeline existant (extraction → embeddings → Vision → faits), en
       // arrière-plan : on ne bloque pas la réponse sur le traitement.
       deps
@@ -559,7 +749,24 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
         policyId: policy.policyId,
         policyCreated: policy.created,
         policyNote: policy.note,
+        sha256,
+        sourceUrl: file.sourceUrl ?? null,
       });
+      await recordInsurerDocument(
+        deps,
+        { userId: opts.userId, insurerCode, source: opts.source },
+        {
+          sourceUrl: file.sourceUrl ?? null,
+          fileName: file.originalname,
+          documentType: classification.documentType,
+          title: classification.insuranceTypeLabel,
+          contractNumber: classification.contractNumber,
+          sha256,
+          fileSize: file.buffer.length,
+          userCgId,
+          policyId: policy.policyId,
+        }
+      );
     } catch (err: any) {
       skipped.push({ fileName: file.originalname, reason: err?.message || 'Erreur inconnue' });
     }
@@ -569,5 +776,5 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
     await recordConnectionBestEffort(deps, opts.userId, opts.insurerCode);
   }
 
-  return { insurerCode: opts.insurerCode, imported, skipped };
+  return { insurerCode: opts.insurerCode, imported, skipped, quotaHit };
 }

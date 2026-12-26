@@ -312,13 +312,14 @@ router.post('/import', authMiddleware, upload.array('files', 10), async (req: an
       recordConnection: true,
       source: 'inapp:mai01',
     });
-    // Mise à jour de l'inventaire avec le résultat de l'import.
+    // Mise à jour de l'inventaire avec le résultat de l'import (v0.2.1 :
+    // ImportResult expose désormais le SHA-256 — la version est décidée
+    // ici : même ligne (rapprochée par fileName, le front envoie les
+    // fichiers dans le même ordre que l'inventaire) avec un SHA-256
+    // différent → version_no + 1, previous_sha256 conservé, statut
+    // 'updated' ; même SHA-256 → 'known').
     for (const imported of result.imported) {
       try {
-        // L'inventaire est clé sur l'URL, pas sur le nom de fichier : on
-        // rapproche par fileName (le front envoie les fichiers dans le
-        // même ordre que l'inventaire). Si aucun rapprochement, on ignore
-        // silencieusement — l'inventaire reste cohérent à la prochaine sync.
         const row = await query(
           `SELECT id, sha256, version_no FROM insurer_documents
             WHERE user_id = $1 AND insurer_code = $2 AND file_name = $3
@@ -327,19 +328,25 @@ router.post('/import', authMiddleware, upload.array('files', 10), async (req: an
         );
         if (row.rows.length === 0) continue;
         const prev = row.rows[0];
-        // Le SHA-256 du contenu n'est pas exposé par ImportResult : on
-        // marque la ligne comme synchronisée et on lie le user_cg /
-        // le contrat ; la version est incrémentée côté import si le
-        // document était déjà présent sous une autre forme (voir note
-        // dans POC-NOTES §6 : le versionnement fin par SHA-256 demande
-        // d'exposer le hash dans ImportResult — évolution prévue).
-        await query(
-          `UPDATE insurer_documents
-              SET retrieved_at = NOW(), last_seen_at = NOW(),
-                  status = 'known', user_cg_id = $2, policy_id = $3
-            WHERE id = $1`,
-          [prev.id, imported.userCgId ?? null, imported.policyId ?? null]
-        );
+        if (imported.sha256 && prev.sha256 && imported.sha256 !== prev.sha256) {
+          await query(
+            `UPDATE insurer_documents
+                SET previous_sha256 = $2, sha256 = $3, version_no = version_no + 1,
+                    status = 'updated', retrieved_at = NOW(), last_seen_at = NOW(),
+                    user_cg_id = $4, policy_id = $5
+              WHERE id = $1`,
+            [prev.id, prev.sha256, imported.sha256, imported.userCgId ?? null, imported.policyId ?? null]
+          );
+        } else {
+          await query(
+            `UPDATE insurer_documents
+                SET retrieved_at = NOW(), last_seen_at = NOW(),
+                    status = 'known', sha256 = COALESCE($2, sha256),
+                    user_cg_id = $3, policy_id = $4
+              WHERE id = $1`,
+            [prev.id, imported.sha256 ?? null, imported.userCgId ?? null, imported.policyId ?? null]
+          );
+        }
       } catch (e) {
         console.error('❌ [inapp] mise à jour inventaire:', (e as any)?.message || e);
       }

@@ -18,6 +18,16 @@
  *  ses libellés apparaissent aussi sur la page documents, d'où sa
  *  priorité basse). La copie de secours embarquée passe en v3
  *  (selectors-maif-v3.json).
+ * v0.2.1 (optimisations, 26/12/2026 — voir OPTIMISATIONS.md) :
+ *  - Empreinte des liens (linkFp) + échantillon de liens (linkSample) dans
+ *    la réponse BC_SCAN : le worker ne re-scanne que quand les liens ont
+ *    changé, et la télémétrie apprend la forme réelle des liens MAIF.
+ *  - BC_HEAD : en-têtes (taille, ETag, Last-Modified) pour la
+ *    pré-vérification avant téléchargement.
+ *  - MutationObserver : signale au worker (BC_DOM_CHANGED) quand des liens
+ *    apparaissent après le chargement (pages SPA de l'espace MAIF).
+ *  - Repli si la config servie n'a pas de linkSelectors (évite un
+ *    querySelectorAll('') qui planterait le scan).
  *
  * Ne lit JAMAIS les champs de connexion ni les mots de passe : seuls les
  * liens de documents (href + texte visible) sont lus, dans la page de
@@ -99,7 +109,8 @@
   function scanDocuments(cfg) {
     const seen = new Set();
     const documents = [];
-    const selectorList = (cfg.linkSelectors || ['a[href$=".pdf"]']).join(',');
+    const selectors = (cfg.linkSelectors || []).filter(Boolean);
+    const selectorList = (selectors.length > 0 ? selectors : ['a[href$=".pdf"]']).join(',');
     document.querySelectorAll(selectorList).forEach((a) => {
       try {
         const href = a.getAttribute('href');
@@ -126,6 +137,47 @@
       }
     });
     return documents;
+  }
+
+  /** Empreinte (djb2, hex) de la liste triée des URL normalisées — change quand un lien apparaît ou disparaît. */
+  function linkFingerprint(urls) {
+    const s = [...(urls || [])].sort().join('\n');
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(16);
+  }
+
+  /** Chemin d'URL masqué pour la télémétrie : pas de query, segments numériques → {id}. */
+  function maskedPath(href) {
+    try {
+      const u = new URL(href, location.href);
+      return u.pathname.replace(/\/\d{4,}(?=\/|$)/g, '/{id}').slice(0, 200);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /**
+   * Échantillon de liens pour la télémétrie d'apprentissage (pages sans
+   * document détecté) : jusqu'à 10 chemins masqués + compteurs par forme
+   * (liens <a>, boutons « télécharger »). Aucune donnée personnelle :
+   * pas de query, pas de texte de lien complet, pas de contenu de page.
+   */
+  function linkSample() {
+    const anchors = [...document.querySelectorAll('a[href]')].slice(0, 50);
+    const paths = [];
+    const seenPaths = new Set();
+    for (const a of anchors) {
+      const p = maskedPath(a.getAttribute('href') || '');
+      if (!p || seenPaths.has(p)) continue;
+      seenPaths.add(p);
+      paths.push(p);
+      if (paths.length >= 10) break;
+    }
+    const downloadButtons = [...document.querySelectorAll('button')].filter((b) =>
+      /télécharger|download/i.test(b.textContent || '')
+    ).length;
+    return { paths, totalLinks: anchors.length, downloadButtons };
   }
 
   async function fetchPdfAsArrayBuffer(url) {
@@ -170,7 +222,31 @@
           pageUrl: location.href,
           documents,
           selectorVersion: cfg.version,
+          linkFp: linkFingerprint(documents.map((d) => d.url)),
+          linkSample: documents.length === 0 ? linkSample() : null,
         });
+      })();
+      return true; // réponse asynchrone
+    }
+    if (msg.type === 'BC_HEAD') {
+      (async () => {
+        try {
+          const res = await fetch(msg.url, { method: 'HEAD', credentials: 'include' });
+          if (!res.ok) {
+            sendResponse({ ok: false, error: 'HTTP ' + res.status });
+            return;
+          }
+          const len = res.headers.get('content-length');
+          sendResponse({
+            ok: true,
+            url: msg.url,
+            contentLength: len != null ? parseInt(len, 10) : null,
+            etag: res.headers.get('etag'),
+            lastModified: res.headers.get('last-modified'),
+          });
+        } catch (e) {
+          sendResponse({ ok: false, error: e.message || 'HEAD_FAILED' });
+        }
       })();
       return true; // réponse asynchrone
     }
@@ -187,4 +263,58 @@
     }
     return false;
   });
+
+  /**
+   * MutationObserver (v0.2.1) : les pages de l'espace MAIF sont des SPA —
+   * les liens de documents peuvent apparaître après le chargement initial
+   * (rendu asynchrone), sans nouvelle navigation. On observe les ajouts de
+   * nœuds, avec debounce (1,5 s), et on prévient le worker seulement quand
+   * l'empreinte des liens a changé : le worker relance alors un scan
+   * (contournant le cooldown d'1 h), ou ignore si rien n'a bougé.
+   * Passif : aucune lecture de champ, aucune donnée envoyée ailleurs que
+   * vers le worker de l'extension.
+   */
+  (function watchDom() {
+    if (!document.body) return;
+    let lastFp = null;
+    let timer = null;
+    function currentFp() {
+      const urls = [];
+      document.querySelectorAll('a[href]').forEach((a) => {
+        try {
+          const href = a.getAttribute('href');
+          if (href) urls.push(normalizeUrl(new URL(href, location.href).toString()));
+        } catch (e) {
+          /* lien invalide : ignoré */
+        }
+      });
+      return linkFingerprint(urls);
+    }
+    function check() {
+      timer = null;
+      let fp;
+      try {
+        fp = currentFp();
+      } catch (e) {
+        return;
+      }
+      if (fp === lastFp) return;
+      lastFp = fp;
+      try {
+        chrome.runtime.sendMessage({ type: 'BC_DOM_CHANGED', pageUrl: location.href, linkFp: fp });
+      } catch (e) {
+        /* worker indisponible : le prochain scan (navigation, alarme) reprendra */
+      }
+    }
+    try {
+      lastFp = currentFp();
+    } catch (e) {
+      lastFp = null;
+    }
+    const observer = new MutationObserver(() => {
+      if (timer) return;
+      timer = setTimeout(check, 1500);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  })();
 })();

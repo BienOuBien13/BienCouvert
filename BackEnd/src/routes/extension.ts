@@ -229,17 +229,28 @@ router.post('/import', extensionAuth, upload.array('files', 10), async (req: any
     // v2 : l'envoi automatique est signalé par l'extension dans metadata.
     // Parsing défensif : métadonnées illisibles = envoi manuel par défaut.
     let autoSend = false;
+    let metaDocs: any[] = [];
     try {
       const meta = typeof req.body?.metadata === 'string' ? JSON.parse(req.body.metadata) : req.body?.metadata;
       autoSend = meta?.autoSend === true;
+      if (Array.isArray(meta?.documents)) metaDocs = meta.documents;
     } catch {
       autoSend = false;
+      metaDocs = [];
     }
     const result = await importConnectorDocuments(prodDeps, {
       userId: req.device.userId,
       userEmail: req.device.userEmail,
       insurerCode: config.code,
-      files: files.map((f) => ({ buffer: f.buffer, originalname: f.originalname, mimetype: f.mimetype })),
+      // L'URL d'origine (même ordre que les fichiers : l'extension envoie
+      // les fichiers dans l'ordre de metadata.documents) alimente
+      // l'inventaire insurer_documents (versionnement par URL, v0.2.1).
+      files: files.map((f, i) => ({
+        buffer: f.buffer,
+        originalname: f.originalname,
+        mimetype: f.mimetype,
+        sourceUrl: typeof metaDocs[i]?.url === 'string' ? metaDocs[i].url : null,
+      })),
       source: `extension:${config.code.toLowerCase()}${autoSend ? ':auto' : ''}`,
     });
     const duplicates = result.skipped.filter((s) => s.reason.startsWith('Doublon')).length;
@@ -299,6 +310,52 @@ router.get('/selectors', extensionAuth, (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Server error' });
   }
+});
+
+/**
+ * POST /api/connectors/extension/telemetry — télémétrie d'apprentissage (v0.2.1)
+ * L'extension signale les scans informatifs (page sans document détecté,
+ * page de type inconnu) pour corriger les sélecteurs avec les données
+ * réelles du pilote. Log-only : aucune table, aucune donnée personnelle —
+ * l'extension n'envoie que le chemin de page masqué, un échantillon de
+ * chemins de liens (10 max) et des compteurs. Couverte par le consentement
+ * d'envoi automatique de l'extension. Best-effort : répond toujours 200.
+ */
+router.post('/telemetry', extensionAuth, async (req: any, res: Response) => {
+  try {
+    const b = req.body || {};
+    const clean = (v: any, max: number) => (typeof v === 'string' ? v.slice(0, max) : null);
+    const linkSample =
+      b.linkSample && typeof b.linkSample === 'object'
+        ? {
+            paths: Array.isArray(b.linkSample.paths)
+              ? b.linkSample.paths
+                  .filter((p: any) => typeof p === 'string')
+                  .slice(0, 10)
+                  .map((p: string) => p.slice(0, 200))
+              : [],
+            totalLinks: typeof b.linkSample.totalLinks === 'number' ? b.linkSample.totalLinks : null,
+            downloadButtons:
+              typeof b.linkSample.downloadButtons === 'number' ? b.linkSample.downloadButtons : null,
+          }
+        : null;
+    console.log(
+      '[extension-telemetry]',
+      JSON.stringify({
+        userId: req.device.userId,
+        insurerCode: clean(b.insurerCode, 10),
+        pageKind: clean(b.pageKind, 20),
+        pageUrlPattern: clean(b.pageUrlPattern, 200),
+        linkSample,
+        selectorVersion: typeof b.selectorVersion === 'number' ? b.selectorVersion : null,
+        foundCount: typeof b.foundCount === 'number' ? b.foundCount : null,
+        at: new Date().toISOString(),
+      })
+    );
+  } catch {
+    /* Télémétrie perdue : sans conséquence. */
+  }
+  res.json({ success: true });
 });
 
 export default router;

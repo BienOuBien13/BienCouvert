@@ -23,6 +23,21 @@
  *    jamais ré-envoyé.
  *  - Anti-spam API : 1 scan automatique par page et par heure, backoff
  *    exponentiel en cas d'échec, aucune boucle de retry sur session expirée.
+ *
+ * v0.2.1 (optimisations, 26/12/2026 — voir OPTIMISATIONS.md) :
+ *  - Envoi par lots ≤ 4 Mo (Vercel Hobby plafonne le corps de requête à
+ *    4,5 Mo : un lot trop gros revenait 413 et partait en backoff sans
+ *    jamais aboutir) ; un 413 découpe le lot en deux et réessaie.
+ *  - Déclenchement événementiel : MutationObserver côté content script
+ *    (nouveaux liens apparus) + chrome.downloads (téléchargement MAIF) —
+ *    le cooldown d'1 h est contourné quand le contenu a vraiment changé.
+ *  - Pré-vérification HEAD avant téléchargement (taille + ETag /
+ *    Last-Modified) : un document déjà envoyé n'est plus re-téléchargé.
+ *  - Télémétrie log-only (pages sans document, kinds inconnus) pour
+ *    corriger les sélecteurs avec les données réelles du pilote.
+ *  - Garde-fou quota : le serveur plafonne les imports automatiques à
+ *    10 fichiers/jour/utilisateur (embeddings gratuits 1 000 req/jour) ;
+ *    l'extension s'arrête jusqu'au lendemain quand le quota est atteint.
  * ============================================================================= */
 
 const API_BASE = 'https://api.biencouvert.fr';
@@ -31,6 +46,7 @@ const API = {
   pair: `${API_BASE}/api/connectors/extension/pair`,
   import: `${API_BASE}/api/connectors/extension/import`,
   selectors: `${API_BASE}/api/connectors/extension/selectors?insurer=${INSURER}`,
+  telemetry: `${API_BASE}/api/connectors/extension/telemetry`,
   revokeMe: `${API_BASE}/api/connectors/extension/devices/me`,
 };
 
@@ -40,6 +56,10 @@ const SESSION_EXPIRED_NOTIFY_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 1 notif / jou
 const BACKOFF_STEPS_MIN = [5, 15, 30, 60]; // backoff exponentiel, plafonné à 60 min
 const MAX_ACTIVITY = 20;
 const MAX_PENDING = 50;
+// Optimisations v0.2.1 — voir OPTIMISATIONS.md (P0/P1).
+const MAX_BATCH_BYTES = 4 * 1024 * 1024; // Vercel Hobby : corps de requête plafonné à 4,5 Mo (413 au-delà) — on reste sous 4 Mo par envoi, marge pour l'overhead multipart.
+const MAX_MANUAL_SCAN_INTERVAL_MS = 30 * 1000; // anti-spam du bouton « Vérifier maintenant »
+const SENT_HASH_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000; // durée de vie du token : les empreintes plus vieilles sont purgées
 
 /* ---------------------------------------------------------------------------
  * Stockage local — clés :
@@ -54,12 +74,17 @@ const MAX_PENDING = 50;
  *  bc_wasLoggedIn   : bool — détecter une expiration de session
  *  bc_backoffUntil / bc_backoffLevel : anti-spam API
  *  bc_sessionExpiredNotifiedAt : dernière notification « session expirée »
+ *  bc_lastAutoScanAt : dernière vérification automatique (affichée popup)
+ *  bc_quotaDay      : 'AAAA-MM-JJ' local — quota auto du jour atteint
+ *  bc_lastLinkFp    : { [pageUrl]: empreinte des liens } — déclencheur DOM
+ *  bc_lastManualScanAt : anti-spam du bouton « Vérifier maintenant »
  * ------------------------------------------------------------------------- */
 
 const STORAGE_KEYS = [
   'bc_device', 'bc_consent', 'bc_settings', 'bc_sentHashes', 'bc_lastScan',
   'bc_pending', 'bc_activity', 'bc_lastSync', 'bc_recentImports', 'bc_lastError',
   'bc_wasLoggedIn', 'bc_backoffUntil', 'bc_backoffLevel', 'bc_sessionExpiredNotifiedAt',
+  'bc_lastAutoScanAt', 'bc_quotaDay', 'bc_lastLinkFp', 'bc_lastManualScanAt',
 ];
 
 const DEFAULT_SETTINGS = {
@@ -129,9 +154,69 @@ async function getSelectors(token) {
   try {
     return await apiJson(API.selectors, { headers: { Authorization: `Bearer ${token}` } });
   } catch (e) {
-    // API injoignable : copie embarquée (sélecteurs v2).
+    // API injoignable : copie embarquée (sélecteurs v3).
     const res = await fetch(chrome.runtime.getURL('selectors-maif-v3.json'));
     return await res.json();
+  }
+}
+
+/** Clé jour locale 'AAAA-MM-JJ' (le quota serveur se réinitialise à minuit Pacifique, soit 9h à Paris — la granularité jour suffit pour ce garde-fou). */
+function todayKeyLocal() {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+/** Le quota automatique du jour a-t-il déjà été atteint (signalé par le serveur) ? */
+function isQuotaDayToday(stored) {
+  return stored.bc_quotaDay === todayKeyLocal();
+}
+
+async function setQuotaDayToday() {
+  await setStored({ bc_quotaDay: todayKeyLocal() });
+}
+
+/** Purge les empreintes d'envoi plus vieilles que la durée de vie du token (90 j) — bc_sentHashes ne grandit pas indéfiniment. */
+function pruneSentHashes(sentHashes) {
+  const cutoff = Date.now() - SENT_HASH_MAX_AGE_MS;
+  let pruned = 0;
+  for (const [hash, rec] of Object.entries(sentHashes || {})) {
+    const at = rec && rec.at ? new Date(rec.at).getTime() : 0;
+    if (!at || at < cutoff) {
+      delete sentHashes[hash];
+      pruned++;
+    }
+  }
+  return pruned;
+}
+
+/**
+ * Télémétrie d'apprentissage (log-only côté serveur, aucune donnée
+ * personnelle : URL réduite à son chemin avec segments numériques masqués,
+ * pas de query, pas de contenu de document). Best-effort : ne bloque jamais
+ * un scan et ne déclenche jamais de backoff. Couverte par le consentement
+ * d'envoi automatique (même case dans la popup).
+ */
+async function sendTelemetry(token, payload) {
+  try {
+    await fetch(API.telemetry, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ insurerCode: INSURER, at: new Date().toISOString(), ...payload }),
+    });
+  } catch (e) {
+    /* Télémétrie perdue : sans conséquence. */
+  }
+}
+
+/** Chemin d'URL masqué pour la télémétrie : origine + query retirées, segments numériques → {id}. */
+function telemetryPagePattern(pageUrl) {
+  try {
+    const u = new URL(pageUrl);
+    return u.pathname.replace(/\/\d{4,}(?=\/|$)/g, '/{id}').slice(0, 200);
+  } catch (e) {
+    return String(pageUrl || '').slice(0, 200);
   }
 }
 
@@ -235,6 +320,7 @@ async function handleUnpair() {
     bc_device: null, bc_consent: null, bc_pending: [], bc_sentHashes: {},
     bc_lastSync: null, bc_recentImports: [], bc_lastError: null,
     bc_wasLoggedIn: false, bc_backoffUntil: null, bc_backoffLevel: 0,
+    bc_lastAutoScanAt: null, bc_quotaDay: null, bc_lastLinkFp: {}, bc_lastManualScanAt: null,
   });
   await setBadge(0, false);
   return { ok: true };
@@ -307,6 +393,59 @@ async function handleScan() {
 }
 
 /**
+ * Envoie UN lot de documents (P0 — lots ≤ MAX_BATCH_BYTES).
+ * Un 413 (plafond Vercel 4,5 Mo) découpe le lot en deux et réessaie chaque
+ * moitié (profondeur max 2) : un 413 signifie que la plateforme a rejeté la
+ * requête avant le handler — rien n'a été importé, le découpage est sûr.
+ * Retourne { imported, skipped, duplicates, quotaHit } agrégés.
+ */
+async function postImportBatch(token, batch, isAuto, depth) {
+  const form = new FormData();
+  for (const item of batch) form.append('files', item.blob, item.meta.fileName);
+  form.append('insurerCode', INSURER);
+  form.append(
+    'metadata',
+    JSON.stringify({ insurerCode: INSURER, documents: batch.map((i) => i.meta), autoSend: isAuto })
+  );
+  let res;
+  try {
+    res = await fetch(API.import, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+  } catch (e) {
+    const err = new Error(e.message || 'FETCH_FAILED');
+    err.status = 0;
+    throw err;
+  }
+  const result = await res.json().catch(() => ({}));
+  if (res.status === 413 && batch.length > 1 && depth < 2) {
+    const mid = Math.ceil(batch.length / 2);
+    const first = await postImportBatch(token, batch.slice(0, mid), isAuto, depth + 1);
+    const second = await postImportBatch(token, batch.slice(mid), isAuto, depth + 1);
+    return {
+      imported: [...(first.imported || []), ...(second.imported || [])],
+      skipped: [...(first.skipped || []), ...(second.skipped || [])],
+      duplicates: (first.duplicates || 0) + (second.duplicates || 0),
+      quotaHit: first.quotaHit || second.quotaHit || false,
+    };
+  }
+  if (!res.ok) {
+    const err = new Error(result.message || result.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = result.error;
+    throw err;
+  }
+  return {
+    imported: result.imported || [],
+    skipped: result.skipped || [],
+    duplicates: result.duplicates || 0,
+    quotaHit: result.quotaHit === true,
+  };
+}
+
+/**
  * Envoi de documents (manuel v0.1 ou automatique v2).
  * @param {Array} documents — [{ url, title, documentType, fileName }]
  * @param {Object} opts — { auto: bool } ; auto=true ajoute metadata.autoSend
@@ -328,12 +467,28 @@ async function handleSend(documents, opts = {}) {
     return { ok: false, error: 'NO_MAIF_TAB', message: 'Ouvrez maif.fr dans un onglet et connectez-vous.' };
   }
   const sentHashes = stored.bc_sentHashes || {};
-  const form = new FormData();
-  const metaDocs = [];
+  pruneSentHashes(sentHashes);
+  const toSend = []; // { blob, size, meta, head } — envoyés par lots ≤ MAX_BATCH_BYTES
   const failed = [];
   const alreadySent = [];
   for (const doc of documents) {
     try {
+      const normUrl = normalizeUrl(doc.url);
+      // Pré-vérification HEAD (P1) : si l'URL, la taille et l'ETag /
+      // Last-Modified correspondent à un envoi précédent, le contenu est
+      // le même — on ne re-télécharge pas. Si MAIF ne renvoie pas ces
+      // en-têtes, on retombe sur le téléchargement + SHA-256 comme avant.
+      const head = await sendToTab(tab.id, { type: 'BC_HEAD', url: doc.url }).catch(() => null);
+      if (head && head.ok && head.contentLength != null) {
+        const prev = Object.values(sentHashes).find(
+          (r) => r && r.url === normUrl && r.size === head.contentLength &&
+            ((head.etag && r.etag === head.etag) || (head.lastModified && r.lastModified === head.lastModified))
+        );
+        if (prev) {
+          alreadySent.push({ title: doc.title, fileName: doc.fileName });
+          continue;
+        }
+      }
       const res = await sendToTab(tab.id, { type: 'BC_FETCH_PDF', url: doc.url });
       if (!res || !res.ok) {
         failed.push({
@@ -360,19 +515,26 @@ async function handleSend(documents, opts = {}) {
       }
       const blob = new Blob([buf], { type: 'application/pdf' });
       const fileName = doc.fileName || 'document.pdf';
-      form.append('files', blob, fileName);
-      metaDocs.push({
-        fileName,
-        title: doc.title,
-        documentType: doc.documentType,
-        contractNumber: doc.contractNumber,
-        sha256: hash,
+      toSend.push({
+        blob,
+        size: buf.byteLength,
+        meta: {
+          fileName,
+          title: doc.title,
+          documentType: doc.documentType,
+          contractNumber: doc.contractNumber,
+          sha256: hash,
+          url: normUrl,
+        },
+        head: head && head.ok
+          ? { size: head.contentLength, etag: head.etag || null, lastModified: head.lastModified || null, url: normUrl }
+          : null,
       });
     } catch (e) {
       failed.push({ title: doc.title, reason: 'Téléchargement impossible depuis maif.fr.' });
     }
   }
-  if (metaDocs.length === 0) {
+  if (toSend.length === 0) {
     return {
       ok: true, // rien à envoyer n'est pas une erreur (tout était déjà envoyé)
       imported: [],
@@ -384,24 +546,36 @@ async function handleSend(documents, opts = {}) {
       nothingNew: true,
     };
   }
-  form.append('insurerCode', INSURER);
-  form.append(
-    'metadata',
-    JSON.stringify({ insurerCode: INSURER, documents: metaDocs, autoSend: isAuto })
-  );
-  let result;
+  // Envoi par lots (P0) : Vercel Hobby plafonne le corps de requête à 4,5 Mo
+  // (413 FUNCTION_PAYLOAD_TOO_LARGE, rejeté par la plateforme avant même
+  // d'atteindre le handler). Un seul FormData de 10 × 4 Mo échouait donc
+  // systématiquement ; on découpe en lots ≤ 4 Mo et on agrège les résultats.
+  const batches = [];
+  {
+    let current = [];
+    let currentBytes = 0;
+    for (const item of toSend) {
+      if (current.length > 0 && currentBytes + item.size > MAX_BATCH_BYTES) {
+        batches.push(current);
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(item);
+      currentBytes += item.size;
+    }
+    if (current.length > 0) batches.push(current);
+  }
+  const importedAll = [];
+  const skippedAll = [];
+  let duplicatesCount = 0;
+  let quotaHit = false;
   try {
-    const res = await fetch(API.import, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${bc_device.token}` },
-      body: form,
-    });
-    result = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(result.message || result.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.code = result.error;
-      throw err;
+    for (const batch of batches) {
+      const batchResult = await postImportBatch(bc_device.token, batch, isAuto, 0);
+      importedAll.push(...(batchResult.imported || []));
+      skippedAll.push(...(batchResult.skipped || []));
+      duplicatesCount += batchResult.duplicates || 0;
+      if (batchResult.quotaHit) quotaHit = true;
     }
   } catch (e) {
     if (e.status === 401 || e.code === 'INVALID_DEVICE_TOKEN' || e.code === 'MISSING_DEVICE_TOKEN') {
@@ -423,15 +597,32 @@ async function handleSend(documents, opts = {}) {
     if (isAuto) await setBackoff(stored);
     return { ok: false, error: 'UPLOAD_FAILED', message: `Envoi impossible (${e.message}). Réessayez.`, failed };
   }
-  // Succès : on mémorise les SHA-256 envoyés (déduplication locale future).
+  // Succès : on mémorise les SHA-256 envoyés (déduplication locale future),
+  // avec l'URL + taille + ETag pour la pré-vérification HEAD du prochain tour.
+  // Seuls les fichiers confirmés par le serveur (importés, déjà présents, ou
+  // doublons exacts) sont mémorisés : un fichier refusé par le quota du jour
+  // n'est PAS mémorisé, sinon il ne serait jamais réessayé demain.
+  const importedNames = new Set(importedAll.map((d) => d.fileName));
+  const doublonNames = new Set(
+    skippedAll.filter((s) => (s.reason || '').startsWith('Doublon')).map((s) => s.fileName)
+  );
   const updatedHashes = { ...sentHashes };
-  for (const d of metaDocs) {
-    if (d.sha256) updatedHashes[d.sha256] = { fileName: d.fileName, at: new Date().toISOString() };
+  for (const item of toSend) {
+    if (!item.meta.sha256) continue;
+    if (!importedNames.has(item.meta.fileName) && !doublonNames.has(item.meta.fileName)) continue;
+    updatedHashes[item.meta.sha256] = {
+      fileName: item.meta.fileName,
+      at: new Date().toISOString(),
+      url: item.meta.url,
+      size: item.size,
+      etag: item.head?.etag || null,
+      lastModified: item.head?.lastModified || null,
+    };
   }
   await setStored({
     bc_sentHashes: updatedHashes,
     bc_lastSync: new Date().toISOString(),
-    bc_recentImports: (result.imported || []).map((d) => ({
+    bc_recentImports: importedAll.map((d) => ({
       fileName: d.fileName,
       userCgId: d.userCgId,
       at: new Date().toISOString(),
@@ -439,11 +630,16 @@ async function handleSend(documents, opts = {}) {
     bc_lastError: null,
   });
   await clearBackoff();
+  if (quotaHit) {
+    await setQuotaDayToday();
+    await logActivity('warn', 'Quota automatique du jour atteint — les nouveaux documents seront repris demain à 9h.');
+  }
   const summary = {
     ok: true,
-    imported: result.imported || [],
-    skipped: [...(result.skipped || []), ...failed.map((f) => ({ fileName: f.title, reason: f.reason }))],
-    duplicates: (result.duplicates || 0) + alreadySent.length,
+    imported: importedAll,
+    skipped: [...skippedAll, ...failed.map((f) => ({ fileName: f.title, reason: f.reason }))],
+    duplicates: duplicatesCount + alreadySent.length,
+    quotaHit,
   };
   return summary;
 }
@@ -454,7 +650,7 @@ async function handleSend(documents, opts = {}) {
 
 let autoScanRunning = false; // verrou en mémoire (le worker peut redémarrer)
 
-async function maybeAutoScan(tabId, pageUrl, trigger) {
+async function maybeAutoScan(tabId, pageUrl, trigger, extra) {
   if (autoScanRunning) return { ok: false, error: 'SCAN_IN_PROGRESS' };
   const stored = await getStored();
   const settings = getSettings(stored);
@@ -462,17 +658,27 @@ async function maybeAutoScan(tabId, pageUrl, trigger) {
   if (!hasAutoConsent(stored)) return { ok: false, error: 'NO_CONSENT' };
   if (!settings.autoSend) return { ok: false, error: 'AUTO_DISABLED' };
   if (inBackoff(stored)) return { ok: false, error: 'BACKOFF' };
+  // Garde-fou quota (P1) : le serveur a déjà signalé le quota du jour —
+  // on ne re-télécharge ni ne ré-envoie rien jusqu'à demain 9h.
+  if (trigger !== 'manual' && isQuotaDayToday(stored)) return { ok: false, error: 'QUOTA_DAY' };
   // Throttle : 1 scan automatique par page et par heure (sauf déclenchement manuel).
+  // Contourné par les déclencheurs événementiels ('domchange' : le content
+  // script a vu les liens changer ; 'download' : l'utilisateur vient de
+  // télécharger un PDF) — c'est eux qui donnent la latence réelle, pas l'alarme.
   const normPage = normalizeUrl(pageUrl);
   const lastScan = stored.bc_lastScan || {};
   const lastAt = lastScan[normPage] ? new Date(lastScan[normPage]).getTime() : 0;
-  if (trigger !== 'manual' && Date.now() - lastAt < PAGE_SCAN_COOLDOWN_MS) {
+  const bypassCooldown = trigger === 'domchange' || trigger === 'download';
+  if (trigger !== 'manual' && !bypassCooldown && Date.now() - lastAt < PAGE_SCAN_COOLDOWN_MS) {
     return { ok: false, error: 'COOLDOWN' };
   }
 
   autoScanRunning = true;
   try {
-    await setStored({ bc_lastScan: { ...lastScan, [normPage]: new Date().toISOString() } });
+    await setStored({
+      bc_lastScan: { ...lastScan, [normPage]: new Date().toISOString() },
+      bc_lastAutoScanAt: new Date().toISOString(),
+    });
     let selectors = null;
     try {
       selectors = await getSelectors(stored.bc_device.token);
@@ -486,6 +692,24 @@ async function maybeAutoScan(tabId, pageUrl, trigger) {
       return { ok: false, error: 'CONTENT_SCRIPT_MISSING' };
     }
     if (!scan || !scan.ok) return { ok: false, error: scan?.error || 'SCAN_FAILED' };
+
+    // Mémorise l'empreinte des liens (déclencheur DOM) et envoie la
+    // télémétrie d'apprentissage quand le scan est informatif : page sans
+    // document, ou page de type inconnu ('other').
+    if (scan.linkFp) {
+      const fpMap = stored.bc_lastLinkFp || {};
+      await setStored({ bc_lastLinkFp: { ...fpMap, [normPage]: scan.linkFp } });
+    }
+    const noDocs = !scan.documents || scan.documents.length === 0;
+    if (noDocs || scan.pageKind === 'other') {
+      await sendTelemetry(stored.bc_device.token, {
+        pageKind: scan.pageKind || 'other',
+        pageUrlPattern: telemetryPagePattern(scan.pageUrl || pageUrl),
+        linkSample: scan.linkSample || null,
+        selectorVersion: scan.selectorVersion || null,
+        foundCount: scan.documents ? scan.documents.length : 0,
+      });
+    }
 
     // Session expirée : une seule notification par jour, pas de boucle.
     if (!scan.loggedIn) {
@@ -508,13 +732,30 @@ async function maybeAutoScan(tabId, pageUrl, trigger) {
     }
     await setStored({ bc_wasLoggedIn: true });
 
-    if (!scan.documents || scan.documents.length === 0) {
+    const docs = scan.documents || [];
+    if (docs.length === 0 && !(extra && extra.url)) {
       return { ok: true, found: 0 };
     }
 
     // Filtre par type de document choisi par l'utilisateur (défaut : tout).
-    const fresh = scan.documents.filter((d) => settings.docTypes[d.documentType] !== false);
-    if (fresh.length === 0) return { ok: true, found: 0, filtered: scan.documents.length };
+    const fresh = docs.filter((d) => settings.docTypes[d.documentType] !== false);
+    // Déclencheur téléchargement : le fichier téléchargé n'est pas forcément
+    // lié sur la page courante — on l'ajoute comme document synthétique
+    // (le serveur le re-classifie depuis son contenu, le type 'AUTRE' n'est
+    // qu'une indication).
+    if (extra && extra.url) {
+      const extraNorm = normalizeUrl(extra.url);
+      if (!fresh.some((d) => normalizeUrl(d.url) === extraNorm)) {
+        fresh.push({
+          url: extra.url,
+          title: extra.title || extra.fileName || 'Document téléchargé',
+          documentType: 'AUTRE',
+          fileName: extra.fileName || null,
+          contractNumber: null,
+        });
+      }
+    }
+    if (fresh.length === 0) return { ok: true, found: 0, filtered: docs.length };
 
     // Mode « demander avant d'envoyer » : mise en file d'attente + badge.
     if (settings.askBeforeSend) {
@@ -636,6 +877,8 @@ async function handleState() {
     recentImports: data.bc_recentImports || [],
     lastError: data.bc_lastError || null,
     backoffUntil: data.bc_backoffUntil || null,
+    quotaDay: data.bc_quotaDay || null,
+    lastAutoScanAt: data.bc_lastAutoScanAt || null,
   };
 }
 
@@ -662,6 +905,33 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   maybeAutoScan(tabId, tab.url, 'navigation').catch(() => {});
 });
 
+/**
+ * Déclencheur téléchargement (P1 — permission « downloads »).
+ * Quand l'utilisateur télécharge un PDF depuis maif.fr (clic « Télécharger »
+ * dans son espace), c'est la preuve qu'un document existe : on lance un
+ * scan immédiat (contourne le cooldown) en ajoutant le fichier téléchargé
+ * comme document synthétique (le serveur le re-classifie). Gardé défensif :
+ * si la permission manque (manifest non mis à jour), le worker démarre
+ * quand même.
+ */
+if (chrome.downloads && chrome.downloads.onCreated) {
+  chrome.downloads.onCreated.addListener((item) => {
+    const url = item.url || '';
+    if (!/^https:\/\/([^/]+\.)?maif\.fr\//i.test(url)) return;
+    if (!/\.pdf(\?|#|$)/i.test(url) && !/telecharger|download/i.test(url)) return;
+    findMaifTab()
+      .then((tab) => {
+        if (!tab || tab.id === undefined || !tab.url) return;
+        return maybeAutoScan(tab.id, tab.url, 'download', {
+          url,
+          title: item.filename ? item.filename.split(/[\\/]/).pop() : null,
+          fileName: item.filename ? item.filename.split(/[\\/]/).pop() : null,
+        });
+      })
+      .catch(() => {});
+  });
+}
+
 /* ---------------------------------------------------------------------------
  * Messages (popup + content script)
  * ------------------------------------------------------------------------- */
@@ -675,8 +945,38 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       else if (msg.type === 'BC_SCAN') sendResponse(await handleScan());
       else if (msg.type === 'BC_SEND') sendResponse(await handleSend(msg.documents || [], { auto: false }));
       else if (msg.type === 'BC_AUTO_SCAN') {
-        const results = await autoScanAllMaifTabs('manual');
-        sendResponse({ ok: true, results });
+        // Anti-spam du bouton « Vérifier maintenant » (30 s entre deux clics).
+        const s = await getStored();
+        const lastManual = s.bc_lastManualScanAt ? new Date(s.bc_lastManualScanAt).getTime() : 0;
+        if (Date.now() - lastManual < MAX_MANUAL_SCAN_INTERVAL_MS) {
+          sendResponse({ ok: false, error: 'THROTTLED', message: 'Vérification déjà lancée il y a moins de 30 s — patientez.' });
+        } else {
+          await setStored({ bc_lastManualScanAt: new Date().toISOString() });
+          const results = await autoScanAllMaifTabs('manual');
+          sendResponse({ ok: true, results });
+        }
+      } else if (msg.type === 'BC_DOM_CHANGED') {
+        // Le content script a vu les liens changer (MutationObserver) : on
+        // ne relance un scan que si l'empreinte a vraiment changé, pour ne
+        // pas scanner à chaque rendu de la page. On scanne l'onglet
+        // émetteur (sender.tab) quand il est connu, sinon le premier
+        // onglet MAIF.
+        const s = await getStored();
+        const fpMap = s.bc_lastLinkFp || {};
+        const normPage = normalizeUrl(msg.pageUrl || '');
+        if (msg.linkFp && fpMap[normPage] === msg.linkFp) {
+          sendResponse({ ok: true, ignored: true });
+        } else {
+          await setStored({ bc_lastLinkFp: { ...fpMap, [normPage]: msg.linkFp || null } });
+          const senderTab = _sender && _sender.tab;
+          const tab = senderTab && senderTab.id !== undefined && senderTab.url
+            ? senderTab
+            : await findMaifTab();
+          if (tab && tab.id !== undefined && tab.url) {
+            await maybeAutoScan(tab.id, tab.url, 'domchange');
+          }
+          sendResponse({ ok: true });
+        }
       } else if (msg.type === 'BC_SET_CONSENT') {
         const granted = msg.granted === true;
         await setStored({
