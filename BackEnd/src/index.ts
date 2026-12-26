@@ -17,6 +17,7 @@ import sinistreRoutes from './routes/sinistre';
 import adminRoutes from './routes/admin';
 import connectorsRoutes from './routes/connectors';
 import extensionRoutes from './routes/extension';
+import inappRoutes from './routes/inapp';
 import shareRoutes from './routes/share';
 import path from 'path';
 import './db';  // Initialisation de la connexion PostgreSQL
@@ -307,6 +308,11 @@ app.use('/api/admin', csrfMiddleware, adminRoutes);                          // 
 // SANS csrfMiddleware — auth par token d'appareil Bearer, pas de CSRF
 // (voir routes/extension.ts). Feature flag CONNECTORS_ENABLED requis.
 app.use('/api/connectors/extension', extensionRoutes);
+// 📱 Navigateur intégré (POC MAIF) : même raison — montée AVANT
+// /api/connectors (sinon « inapp » serait avalé comme un code assureur),
+// avec CSRF (appels depuis l'appli web authentifiée par cookie).
+// Feature flag CONNECTORS_ENABLED requis (voir routes/inapp.ts).
+app.use('/api/connectors/inapp', csrfMiddleware, inappRoutes);
 app.use('/api/connectors', csrfMiddleware, connectorsRoutes);
 // 📤 Partage automatique mobile (PWA + Android) : dépôt de PDF détenus par
 // l'utilisateur, équivalent à l'upload manuel — volontairement hors feature

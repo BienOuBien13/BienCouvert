@@ -7,16 +7,21 @@ import com.getcapacitor.BridgeActivity;
 /**
  * Activité principale — BienCouvert (Capacitor).
  *
- * Le plugin ShareReceiverPlugin y est enregistré : il reçoit les intentions
- * ACTION_SEND / SEND_MULTIPLE (partage de PDF depuis une autre appli) et les
- * transmet au JavaScript (page /partage). L'enregistrement se fait AVANT
- * super.onCreate, comme le recommande la documentation Capacitor pour les
- * plugins locaux à l'appli.
+ * Deux plugins locaux y sont enregistrés (AVANT super.onCreate, comme le
+ * recommande la documentation Capacitor) :
+ * - ShareReceiverPlugin : réception des PDF partagés (ACTION_SEND).
+ * - InAppBrowserPlugin : navigateur intégré (POC collecte MAIF).
+ *
+ * Ce fichier REMPLACE à la fois la version de main (activité vide) et
+ * celle du livrable « partage automatique mobile » (qui n'enregistrait
+ * que ShareReceiverPlugin). Ordre de push : appliquer d'abord le
+ * livrable partage (ShareReceiverPlugin.java), puis celui-ci.
  */
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ShareReceiverPlugin.class);
+        registerPlugin(InAppBrowserPlugin.class);
         super.onCreate(savedInstanceState);
     }
 

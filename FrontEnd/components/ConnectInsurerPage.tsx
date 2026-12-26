@@ -35,6 +35,8 @@ import ExtensionPairing from './ExtensionPairing';
 interface Props {
   onBack: () => void;
   onImported?: () => void;
+  /** Ouvre le navigateur intégré (POC, pilote MAIF uniquement). */
+  onOpenInAppBrowser?: (code: string) => void;
 }
 
 type Step = 'connect' | 'deposit' | 'done';
@@ -70,7 +72,7 @@ function friendlyError(e: any): string {
   return 'Quelque chose n’a pas marché — réessaie.';
 }
 
-export default function ConnectInsurerPage({ onBack, onImported }: Props) {
+export default function ConnectInsurerPage({ onBack, onImported, onOpenInAppBrowser }: Props) {
   const [step, setStep] = useState<Step>('connect');
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [selected, setSelected] = useState<ConnectorInfo | null>(null);
@@ -290,6 +292,14 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
               <p className="text-base text-slate-600">
                 Connecte-toi, puis ouvre « Mes documents » — c’est là que sont tes contrats.
               </p>
+              {selected.code === 'MAI01' && onOpenInAppBrowser && (
+                <button
+                  onClick={() => onOpenInAppBrowser(selected.code)}
+                  className="w-full min-h-[60px] px-5 py-4 bg-indigo-50 border-2 border-indigo-200 text-indigo-800 rounded-2xl font-black text-lg hover:border-indigo-400 active:scale-[0.99] transition-all"
+                >
+                  Ouvrir dans BienCouvert (navigateur intégré — test)
+                </button>
+              )}
               {selected.contractsPageHint && (
                 <p className="text-sm text-slate-500">{selected.contractsPageHint}</p>
               )}

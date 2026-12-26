@@ -25,6 +25,7 @@ import IngestionJobBadge from './components/IngestionJobBadge';
 import CoverageView from './components/CoverageView';
 import MyPersonalContractsPage from './components/MyPersonalContractsPage';
 import ConnectInsurerPage from './components/ConnectInsurerPage';
+import InAppBrowserPage from './components/InAppBrowserPage';
 import ShareReceivePage from './components/ShareReceivePage';
 import { getNativePendingShares } from './services/shareReceiver';
 import { Policy, Message, User, AppView, UserProfileData, PolicyType } from './types';
@@ -462,12 +463,22 @@ function App() {
             />
           </div>
         );
+      case 'inapp':
+        return (
+          <div className="animate-fadeIn">
+            <InAppBrowserPage
+              onBack={() => setActiveView('connect')}
+              onImported={async () => { try { const p = await storageService.getPolicies(user.id); setPolicies(p); } catch {} }}
+            />
+          </div>
+        );
       case 'connect':
         return (
           <div className="animate-fadeIn">
             <ConnectInsurerPage
               onBack={() => setActiveView('policies')}
               onImported={async () => { try { const p = await storageService.getPolicies(user.id); setPolicies(p); } catch {} }}
+              onOpenInAppBrowser={() => setActiveView('inapp')}
             />
           </div>
         );
