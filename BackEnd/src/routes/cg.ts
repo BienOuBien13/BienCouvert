@@ -625,7 +625,7 @@ router.get('/user/status/:id', authMiddleware, async (req: any, res: Response) =
 // -----------------------------------------------------------------------------
 // Pipeline asynchrone : extraction texte → metadata → embedding → vectorisation
 // -----------------------------------------------------------------------------
-async function processUserCgAsync(
+export async function processUserCgAsync(
   cgId: number,
   base64Pdf: string,
   insuranceTypeName: string,
