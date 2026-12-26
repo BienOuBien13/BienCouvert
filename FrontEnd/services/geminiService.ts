@@ -8,7 +8,6 @@ import { fetchCsrfToken } from './authService';
 import type { CoverageData } from '../components/CoverageDetailPage';
 import { API_URL } from './apiUrl';
 
-const TOKEN_KEY = 'assurclair_token';
 
 /**
  * Effectue une requête vers le backend
@@ -24,8 +23,6 @@ const apiFetch = async (endpoint: string, options: RequestInit = {}) => {
     const csrfToken = await fetchCsrfToken();
     if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
   }
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (token) headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(`${API_URL}/api${endpoint}`, {
     method,
     headers,
@@ -124,19 +121,15 @@ export const sendMessageToAssistantStream = async (
   onError: (error: string) => void
 ): Promise<void> => {
   try {
-    // Récupérer le token CSRF
+    // Récupérer le token CSRF (auth par cookie httpOnly — audit 26/12)
     const csrfToken = await fetchCsrfToken();
-    const token = localStorage.getItem(TOKEN_KEY);
-    
+
     const headers: any = {
       'Content-Type': 'application/json',
     };
-    
+
     if (csrfToken) {
       headers['X-CSRF-Token'] = csrfToken;
-    }
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
     }
     
     const response = await fetch(`${API_URL}/api/ai/chat/stream`, {

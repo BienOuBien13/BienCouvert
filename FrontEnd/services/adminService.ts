@@ -5,14 +5,11 @@
 
 import { API_URL } from './apiUrl';
 
-const TOKEN_KEY = 'assurclair_token';
-
 async function adminFetch<T = any>(endpoint: string): Promise<T> {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
   const res = await fetch(`${API_URL}/api${endpoint}`, {
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     credentials: 'include',
   });

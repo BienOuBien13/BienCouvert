@@ -6,7 +6,10 @@
 
 import { User, UserProfileData } from '../types';
 import { API_URL } from './apiUrl';
-const TOKEN_KEY = 'assurclair_token';
+// 🔒 Sécurité (audit 26/12) : le JWT ne vit plus que dans le cookie httpOnly
+// posé par le backend. Plus aucun token en localStorage (un XSS ne peut plus
+// voler la session). LEGACY_TOKEN_KEY ne sert qu'à nettoyer un token résiduel.
+const LEGACY_TOKEN_KEY = 'assurclair_token';
 const USER_KEY = 'assurclair_current_user';
 
 // CSRF token (in-memory, not persisted) — cached with TTL to avoid hammering /api/csrf-token
@@ -49,7 +52,8 @@ const emitSessionExpired = () => {
  * - En cas d'échec du renouvellement, nettoie la session et émet 'auth:session-expired'
  */
 const apiFetch = async <T = any>(endpoint: string, options: RequestInit = {}, isRetry = false): Promise<T> => {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // 🔒 Sécurité (audit 26/12) : authentification par cookie httpOnly uniquement
+  // (le navigateur l'envoie via credentials: 'include') — plus de header Bearer.
   const isMutating = options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase());
 
   // Toujours rafraîchir le CSRF pour les requêtes mutantes (cookie + header en sync)
@@ -59,7 +63,6 @@ const apiFetch = async <T = any>(endpoint: string, options: RequestInit = {}, is
 
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
-    ...(token && { Authorization: `Bearer ${token}` }),
     ...(isMutating && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
     ...options.headers,
   };
@@ -71,11 +74,10 @@ const apiFetch = async <T = any>(endpoint: string, options: RequestInit = {}, is
   });
 
   if (response.status === 401 && !isRetry) {
-    // Tentative de renouvellement automatique du JWT
+    // Tentative de renouvellement automatique du JWT (cookie httpOnly uniquement)
     try {
       const renewHeaders: HeadersInit = {
         'Content-Type': 'application/json',
-        ...(token && { Authorization: `Bearer ${token}` }),
       };
       // CSRF frais pour le POST /renew
       await fetchCsrfToken();
@@ -89,9 +91,8 @@ const apiFetch = async <T = any>(endpoint: string, options: RequestInit = {}, is
 
       if (renewRes.ok) {
         const renewData = await renewRes.json();
-        localStorage.setItem(TOKEN_KEY, renewData.token);
         if (renewData.user) localStorage.setItem(USER_KEY, JSON.stringify(renewData.user));
-        // Réessayer la requête originale avec le nouveau token
+        // Réessayer la requête originale (le nouveau cookie est déjà posé)
         return apiFetch(endpoint, options, true);
       }
     } catch {
@@ -99,7 +100,7 @@ const apiFetch = async <T = any>(endpoint: string, options: RequestInit = {}, is
     }
 
     // Renouvellement échoué → session expirée
-    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     emitSessionExpired();
     throw new Error('Session expirée. Veuillez vous reconnecter.');
@@ -123,9 +124,8 @@ export const authService = {
       body: JSON.stringify({ email, password }),
     });
     
-    localStorage.setItem(TOKEN_KEY, response.token);
     localStorage.setItem(USER_KEY, JSON.stringify(response.user));
-    
+
     return response.user;
   },
 
@@ -138,9 +138,8 @@ export const authService = {
       body: JSON.stringify({ email, password }),
     });
     
-    localStorage.setItem(TOKEN_KEY, response.token);
     localStorage.setItem(USER_KEY, JSON.stringify(response.user));
-    
+
     return response.user;
   },
 
@@ -170,7 +169,7 @@ export const authService = {
   /**
    * Mise à jour du profil utilisateur
    */
-  updateUser: async (userId: string, data: { firstName: string; lastName: string; email?: string; password?: string; profile?: UserProfileData; geminiAiConsent?: boolean }): Promise<User> => {
+  updateUser: async (userId: string, data: { firstName: string; lastName: string; email?: string; password?: string; currentPassword?: string; profile?: UserProfileData; geminiAiConsent?: boolean }): Promise<User> => {
     const response = await apiFetch('/auth/me', {
       method: 'PUT',
       body: JSON.stringify(data),
@@ -211,14 +210,17 @@ export const authService = {
     });
     
     // Effacer les données locales après suppression
-    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
   },
 
   /**   * Déconnexion
    */
   logout: (): void => {
-    localStorage.removeItem(TOKEN_KEY);
+    // Note : le cookie httpOnly n'est pas effaçable depuis JS (il expire
+    // avec le JWT, 24 h). On vide ici le cache local ; le backend peut
+    // l'effacer côté serveur via POST /auth/logout.
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
   },
 
@@ -237,28 +239,19 @@ export const authService = {
   },
 
   /**
-   * Récupère le token JWT
-   */
-  getToken: (): string | null => {
-    return localStorage.getItem(TOKEN_KEY);
-  },
-
-  /**
    * Renouvelle le JWT auprès du backend (token expiré mais utilisateur connu)
    * Retourne l'utilisateur mis à jour ou null si renouvellement impossible
    */
   renewToken: async (): Promise<User | null> => {
     try {
-      const token = localStorage.getItem(TOKEN_KEY);
-      if (!token) return null;
-
+      // 🔒 Cookie httpOnly uniquement : le renouvellement ne dépend plus
+      // d'un token en localStorage.
       await fetchCsrfToken();
       const res = await fetch(`${API_URL}/api/auth/renew`, {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
           ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}),
         },
       });
@@ -266,8 +259,7 @@ export const authService = {
       if (!res.ok) return null;
 
       const data = await res.json();
-      if (data.token && data.user) {
-        localStorage.setItem(TOKEN_KEY, data.token);
+      if (data.user) {
         localStorage.setItem(USER_KEY, JSON.stringify(data.user));
         return data.user;
       }
@@ -302,12 +294,9 @@ export const authService = {
    */
   validateSession: async (): Promise<boolean> => {
     try {
-      const token = localStorage.getItem(TOKEN_KEY);
-      if (!token) return false;
-
+      // 🔒 Cookie httpOnly uniquement : le navigateur envoie la session.
       const res = await fetch(`${API_URL}/api/auth/me`, {
         credentials: 'include',
-        headers: { 'Authorization': `Bearer ${token}` },
       });
 
       if (res.ok) {

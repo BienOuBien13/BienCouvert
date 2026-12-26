@@ -5,7 +5,6 @@
 
 import { fetchCsrfToken } from './authService';
 import { API_URL } from './apiUrl';
-const TOKEN_KEY = 'assurclair_token';
 
 export interface ClaimContext {
   typeAssurance: string;
@@ -63,7 +62,7 @@ export interface ClaimSession {
 }
 
 const apiFetch = async (endpoint: string, options: RequestInit = {}) => {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
   const isMutating = options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase());
 
   let csrfToken = null;
@@ -71,7 +70,6 @@ const apiFetch = async (endpoint: string, options: RequestInit = {}) => {
 
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
-    ...(token && { Authorization: `Bearer ${token}` }),
     ...(isMutating && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
     ...options.headers,
   };
