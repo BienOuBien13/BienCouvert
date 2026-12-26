@@ -100,6 +100,7 @@ export type ConnectorErrorCode =
   | 'SITE_UNAVAILABLE'
   | 'UNSUPPORTED_DOCUMENT'
   | 'IMPORT_FAILED'
+  | 'CONSENT_REQUIRED'
   | 'SESSION_EXPIRED';
 
 export class ConnectorError extends Error {

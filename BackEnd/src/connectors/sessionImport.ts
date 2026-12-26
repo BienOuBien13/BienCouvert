@@ -6,18 +6,28 @@
 //      (mot de passe jamais vu ni stocké par BienCouvert).
 //   2. Il a téléchargé ses documents (CP, attestations…) et les dépose ici.
 //   3. Chaque PDF est classifié automatiquement (assureur, type, nature,
-//      n° de contrat, formule, dates) puis chargé dans le pipeline
-//      d'ingestion existant (user_cg → extraction → embeddings → Vision →
-//      faits → formules), exactement comme un upload manuel.
-//   4. La connexion est enregistrée (SANS identifiant) pour affichage et
-//      révocation ; la création des contrats dans le portefeuille se fait
-//      ensuite via l'endpoint existant POST /api/policies (limite 10,
-//      vérifications de propriété).
+//      n° de contrat, formule, dates) puis :
+//      - CG : DÉDUPLICATION contre la base centrale — une CG déjà présente
+//        dans central_cg n'est PAS ré-ingérée : le contrat de l'utilisateur
+//        est rattaché à la CG existante (policies.central_cg_id).
+//      - Document personnel (CP, attestation…) : déduplication contre les
+//        documents déjà importés par CE utilisateur (même assureur, type,
+//        nature, n° de contrat) — pas de doublon dans user_cg.
+//      - Les autres documents rejoignent le pipeline d'ingestion existant
+//        (user_cg → extraction → embeddings → Vision → faits → formules).
+//   4. Pour chaque document, le contrat correspondant est créé (ou retrouvé)
+//      dans le portefeuille de l'utilisateur (policies, user_id du JWT —
+//      jamais un autre utilisateur) : l'utilisateur n'a plus à l'ajouter
+//      à la main. Limite de 10 contrats respectée.
+//   5. La connexion est enregistrée (SANS identifiant) pour affichage et
+//      révocation ; la table insurer_connections (migration 016) est créée
+//      automatiquement au premier import si elle n'existe pas encore.
 //
 // Dépendances injectables (tests) : en production, `query` vient de ../db et
 // `runPipeline` est `processUserCgAsync` (routes/cg.ts, exporté).
 // =============================================================================
 
+import { createHash } from 'crypto';
 import { classifyDocumentText } from './documentClassifier';
 import { ConnectorError } from './types';
 import type { DocumentClassification } from './types';
@@ -30,8 +40,23 @@ export interface ConnectorFileInput {
 
 export interface ImportedDocument {
   fileName: string;
-  userCgId: number;
+  /** Id user_cg créé, ou l'id existant en cas de doublon personnel, ou null si le document a été rattaché sans user_cg (CG déjà en base centrale). */
+  userCgId: number | null;
   classification: DocumentClassification;
+  /** true quand le document n'a pas été ré-importé (déjà présent). */
+  alreadyPresent?: boolean;
+  /** D'où vient le document déjà présent. */
+  alreadyPresentKind?: 'central_cg' | 'user_cg';
+  /** CG centrale rattachée (cas alreadyPresentKind === 'central_cg'). */
+  centralCgId?: number | null;
+  /** user_cg déjà existant (cas alreadyPresentKind === 'user_cg'). */
+  duplicateOfUserCgId?: number | null;
+  /** Contrat du portefeuille (créé par cet import, ou déjà existant). */
+  policyId?: number | null;
+  /** true si le contrat vient d'être créé par cet import. */
+  policyCreated?: boolean;
+  /** Raison pour laquelle aucun contrat n'a été créé (ex. limite de 10 atteinte). */
+  policyNote?: string | null;
 }
 
 export interface SkippedDocument {
@@ -61,9 +86,231 @@ export interface ImportOptions {
 }
 
 const MAX_FILES = 10;
+const MAX_POLICIES_PER_USER = 10;
 
 function isPdf(file: ConnectorFileInput): boolean {
   return file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname);
+}
+
+/**
+ * Empreinte du contenu d'un document : texte normalisé (minuscules, seuls les
+ * caractères alphanumériques sont gardés, début du document) haché en SHA-256.
+ * Deux PDF de la même CG (même version, téléchargés au même endroit) donnent
+ * la même empreinte ; deux CG différentes ne la partagent pas (titre et
+ * références diffèrent dès les premières pages). Un faux négatif (empreinte
+ * différente à cause d'une extraction légèrement différente) est sans danger :
+ * le document est alors simplement importé normalement.
+ */
+export function textFingerprint(text: string): string {
+  const normalized = (text || '').toLowerCase().replace(/[^a-z0-9à-ÿ]/g, '').slice(0, 6000);
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+/** Empreinte du début du document (comparaison avec la page 1 d'une CG centrale). */
+export function textHeadFingerprint(text: string): string {
+  const normalized = (text || '').toLowerCase().replace(/[^a-z0-9à-ÿ]/g, '').slice(0, 1500);
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+/** « 432,10 € » → 432.1 ; illisible → null. */
+export function parsePremium(premium: string | null): number | null {
+  if (!premium) return null;
+  const cleaned = premium.replace(/[€\s ]/g, '').replace(',', '.');
+  const value = parseFloat(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Garde une date ISO AAAA-MM-JJ, sinon null. */
+export function validIsoDate(value: string | null): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  return value;
+}
+
+/**
+ * Crée la table insurer_connections (migration 016) si elle n'existe pas.
+ * Best-effort : en cas d'échec, l'import continue (la connexion ne sera
+ * simplement pas tracée). Évite d'avoir à passer par la console SQL Neon.
+ */
+async function ensureInsurerConnectionsTable(deps: ImportDeps): Promise<void> {
+  try {
+    await deps.query(`
+      CREATE TABLE IF NOT EXISTS insurer_connections (
+        id            SERIAL PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        insurer_code  VARCHAR(20) NOT NULL,
+        status        VARCHAR(20) NOT NULL DEFAULT 'active',
+        last_sync_at  TIMESTAMPTZ,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        revoked_at    TIMESTAMPTZ
+      )
+    `);
+    await deps.query(`CREATE INDEX IF NOT EXISTS idx_insurer_connections_user ON insurer_connections(user_id)`);
+    await deps.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_insurer_connections_active
+      ON insurer_connections(user_id, insurer_code) WHERE status = 'active'`);
+  } catch (err: any) {
+    console.warn('⚠️ [connectors] table insurer_connections non créée :', err?.message);
+  }
+}
+
+/**
+ * Retrouve une CG déjà présente dans la base centrale (même assureur, même
+ * type, nature CG) en comparant l'empreinte du contenu. Retourne l'id
+ * central_cg, ou null si la CG n'est pas encore en base.
+ */
+async function findCentralCg(
+  deps: ImportDeps,
+  insurerCode: string,
+  insuranceTypeCode: string,
+  text: string
+): Promise<number | null> {
+  const fullFp = textFingerprint(text);
+  const headFp = textHeadFingerprint(text);
+  const result = await deps.query(
+    `SELECT c.id, c.content_text, p.content_text AS page_text
+     FROM central_cg c
+     LEFT JOIN central_cg_pages p ON p.central_cg_id = c.id AND p.page_number = 1
+     WHERE c.insurer_code = $1 AND c.insurance_type_code = $2
+       AND c.document_type_code = 'CG' AND c.status = 'active'`,
+    [insurerCode, insuranceTypeCode]
+  );
+  for (const row of result.rows) {
+    if (row.content_text && textFingerprint(row.content_text) === fullFp) return row.id as number;
+    if (row.page_text && textHeadFingerprint(row.page_text) === headFp) return row.id as number;
+  }
+  return null;
+}
+
+/**
+ * Retrouve un document personnel déjà importé par CET utilisateur (même
+ * assureur, type, nature, n° de contrat). Retourne l'id user_cg, ou null.
+ */
+async function findDuplicateUserCg(
+  deps: ImportDeps,
+  ownerEmail: string,
+  insurerCode: string,
+  insuranceTypeCode: string,
+  documentType: string,
+  contractNumber: string | null
+): Promise<number | null> {
+  if (!contractNumber) return null;
+  const result = await deps.query(
+    `SELECT id FROM user_cg
+     WHERE owner = $1 AND insurer_code = $2 AND insurance_type_code = $3
+       AND document_type_code = $4 AND detail = $5 AND status = 'active'
+     ORDER BY created_at DESC LIMIT 1`,
+    [ownerEmail, insurerCode, insuranceTypeCode, documentType, `Contrat ${contractNumber}`]
+  );
+  return result.rows.length > 0 ? (result.rows[0].id as number) : null;
+}
+
+interface PolicyLink {
+  policyId: number | null;
+  created: boolean;
+  note: string | null;
+}
+
+/**
+ * Retrouve le contrat de l'utilisateur dans son portefeuille (même assureur,
+ * type, et n° de contrat ou document rattaché), ou le crée. Le contrat est
+ * toujours rattaché à l'utilisateur qui fait l'import (user_id du JWT).
+ * Si le contrat existe déjà mais sans le lien vers le document, le lien est
+ * complété. La limite de 10 contrats est respectée (comme POST /api/policies).
+ */
+async function findOrCreatePolicy(
+  deps: ImportDeps,
+  opts: ImportOptions,
+  classification: DocumentClassification,
+  links: { userCgId: number | null; centralCgId: number | null }
+): Promise<PolicyLink> {
+  const insurerCode = classification.insurerCode || opts.insurerCode;
+  const insuranceTypeCode = classification.insuranceTypeCode;
+  if (!insuranceTypeCode) {
+    return {
+      policyId: null,
+      created: false,
+      note: 'Type de contrat non détecté — ajoutez le contrat manuellement depuis le portefeuille.',
+    };
+  }
+  const contractNumber = classification.contractNumber || null;
+
+  const existing = await deps.query(
+    `SELECT id, central_cg_id, user_cg_id FROM policies
+     WHERE user_id = $1 AND insurer_code = $2 AND insurance_type_code = $3 AND status <> 'cancelled'
+       AND (policy_number = $4 OR user_cg_id = $5 OR central_cg_id = $6)
+     ORDER BY created_at DESC LIMIT 1`,
+    [opts.userId, insurerCode, insuranceTypeCode, contractNumber, links.userCgId, links.centralCgId]
+  );
+  if (existing.rows.length > 0) {
+    const row = existing.rows[0];
+    const updates: string[] = [];
+    const params: any[] = [row.id];
+    if (links.centralCgId && !row.central_cg_id) {
+      params.push(links.centralCgId);
+      updates.push(`central_cg_id = $${params.length}`);
+    }
+    if (links.userCgId && !row.user_cg_id) {
+      params.push(links.userCgId);
+      updates.push(`user_cg_id = $${params.length}`);
+    }
+    if (updates.length > 0) {
+      await deps.query(
+        `UPDATE policies SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $1`,
+        params
+      );
+    }
+    return { policyId: row.id as number, created: false, note: null };
+  }
+
+  const count = await deps.query(
+    `SELECT COUNT(*) AS cnt FROM policies WHERE user_id = $1 AND status <> 'cancelled'`,
+    [opts.userId]
+  );
+  const current = parseInt(count.rows[0]?.cnt ?? '0', 10);
+  if (current >= MAX_POLICIES_PER_USER) {
+    return {
+      policyId: null,
+      created: false,
+      note: `Limite de ${MAX_POLICIES_PER_USER} contrats atteinte dans votre portefeuille — supprimez un ancien contrat pour ajouter celui-ci.`,
+    };
+  }
+
+  const name =
+    [classification.insurerName, classification.insuranceTypeLabel].filter(Boolean).join(' — ') ||
+    'Contrat importé';
+  const inserted = await deps.query(
+    `INSERT INTO policies (user_id, insurer_code, insurance_type_code, central_cg_id, user_cg_id,
+       policy_number, premium, start_date, end_date, status, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10)
+     RETURNING id`,
+    [
+      opts.userId,
+      insurerCode,
+      insuranceTypeCode,
+      links.centralCgId,
+      links.userCgId,
+      contractNumber,
+      parsePremium(classification.premium),
+      validIsoDate(classification.startDate),
+      validIsoDate(classification.endDate),
+      JSON.stringify({
+        name,
+        formula: classification.formula,
+        source: `connector:${opts.insurerCode.toLowerCase()}`,
+        auto_created: true,
+        needs_review: classification.confidence < 0.5,
+        contract_number: contractNumber,
+      }),
+    ]
+  );
+  const policyId = inserted.rows[0]?.id as number | undefined;
+  if (!policyId) {
+    return {
+      policyId: null,
+      created: false,
+      note: 'Le contrat n’a pas pu être créé automatiquement — ajoutez-le depuis le portefeuille.',
+    };
+  }
+  return { policyId, created: true, note: null };
 }
 
 async function insertUserCg(
@@ -146,6 +393,25 @@ async function recordConnectionBestEffort(
   }
 }
 
+/** Crée (ou retrouve) le contrat du portefeuille, sans jamais faire échouer l'import. */
+async function linkPolicySafe(
+  deps: ImportDeps,
+  opts: ImportOptions,
+  classification: DocumentClassification,
+  links: { userCgId: number | null; centralCgId: number | null }
+): Promise<PolicyLink> {
+  try {
+    return await findOrCreatePolicy(deps, opts, classification, links);
+  } catch (err: any) {
+    console.error('❌ [connectors] création du contrat :', err?.message || err);
+    return {
+      policyId: null,
+      created: false,
+      note: 'Le contrat n’a pas pu être créé automatiquement — ajoutez-le depuis le portefeuille.',
+    };
+  }
+}
+
 /**
  * Importe les documents déposés après connexion assistée.
  * Ne lève pas d'exception globale : chaque fichier en échec est listé dans
@@ -158,6 +424,9 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
   if (opts.files.length > MAX_FILES) {
     throw new ConnectorError('IMPORT_FAILED', `Maximum ${MAX_FILES} documents par import`);
   }
+
+  // Migration 016 auto-appliquée au premier import (best-effort).
+  await ensureInsurerConnectionsTable(deps);
 
   const imported: ImportedDocument[] = [];
   const skipped: SkippedDocument[] = [];
@@ -185,13 +454,84 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
         continue;
       }
 
+      const insurerCode = classification.insurerCode || opts.insurerCode;
+      const insuranceTypeCode = classification.insuranceTypeCode || 'AUT01';
+
+      // 1. CG déjà présente dans la base centrale → pas de ré-ingestion,
+      //    on rattache le contrat à la CG existante.
+      if (classification.documentType === 'CG' && classification.insuranceTypeCode) {
+        const centralId = await findCentralCg(deps, insurerCode, classification.insuranceTypeCode, text || '').catch(
+          () => null
+        );
+        if (centralId) {
+          const policy = await linkPolicySafe(deps, opts, classification, {
+            userCgId: null,
+            centralCgId: centralId,
+          });
+          imported.push({
+            fileName: file.originalname,
+            userCgId: null,
+            classification,
+            alreadyPresent: true,
+            alreadyPresentKind: 'central_cg',
+            centralCgId: centralId,
+            policyId: policy.policyId,
+            policyCreated: policy.created,
+            policyNote: policy.note,
+          });
+          continue;
+        }
+      }
+
+      // 2. Document personnel déjà importé par cet utilisateur → pas de doublon.
+      if (classification.contractNumber) {
+        const dupId = await findDuplicateUserCg(
+          deps,
+          opts.userEmail,
+          insurerCode,
+          insuranceTypeCode,
+          classification.documentType,
+          classification.contractNumber
+        ).catch(() => null);
+        if (dupId) {
+          const policy = await linkPolicySafe(deps, opts, classification, {
+            userCgId: dupId,
+            centralCgId: null,
+          });
+          imported.push({
+            fileName: file.originalname,
+            userCgId: dupId,
+            classification,
+            alreadyPresent: true,
+            alreadyPresentKind: 'user_cg',
+            duplicateOfUserCgId: dupId,
+            policyId: policy.policyId,
+            policyCreated: policy.created,
+            policyNote: policy.note,
+          });
+          continue;
+        }
+      }
+
+      // 3. Nouveau document : insertion + pipeline, puis création du contrat.
       const userCgId = await insertUserCg(deps, opts, file, classification);
       // Pipeline existant (extraction → embeddings → Vision → faits), en
       // arrière-plan : on ne bloque pas la réponse sur le traitement.
       deps
         .runPipeline(userCgId, file.buffer.toString('base64'), classification.insuranceTypeLabel || 'Contrat', opts.userId)
         .catch((err) => console.error(`❌ [connectors] pipeline user_cg ${userCgId}:`, err?.message || err));
-      imported.push({ fileName: file.originalname, userCgId, classification });
+      const policy = await linkPolicySafe(deps, opts, classification, {
+        userCgId,
+        centralCgId: null,
+      });
+      imported.push({
+        fileName: file.originalname,
+        userCgId,
+        classification,
+        policyId: policy.policyId,
+        policyCreated: policy.created,
+        policyNote: policy.note,
+      });
     } catch (err: any) {
       skipped.push({ fileName: file.originalname, reason: err?.message || 'Erreur inconnue' });
     }

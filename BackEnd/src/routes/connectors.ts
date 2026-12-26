@@ -9,6 +9,8 @@
 // Feature flag : tant que CONNECTORS_ENABLED !== 'true', TOUTES les routes
 // répondent 403 CONNECTORS_DISABLED (validation DPO/juridique en attente).
 // Aucun identifiant assureur n'est accepté, stocké ou journalisé ici.
+// L'import exige en plus un consentement explicite de l'utilisateur
+// (champ `consent=true` du formulaire, case à cocher dans l'interface).
 // =============================================================================
 
 import { Router, Request, Response } from 'express';
@@ -102,12 +104,23 @@ router.get('/:code', authMiddleware, (req: Request, res: Response) => {
 /**
  * POST /api/connectors/:code/import
  * Import des PDF téléchargés depuis l'espace client (multipart `files`).
- * Chaque PDF est classifié automatiquement puis chargé dans le pipeline
- * d'ingestion (user_cg). Réponse 202 : le traitement est asynchrone, le
- * suivi se fait via GET /api/cg/user/status/:id (existant).
+ * Exige le consentement explicite de l'utilisateur (champ `consent=true`).
+ * Chaque PDF est classifié automatiquement, dédupliqué (CG déjà en base
+ * centrale, document personnel déjà importé) puis chargé dans le pipeline
+ * d'ingestion (user_cg) ; le contrat correspondant est créé (ou retrouvé)
+ * dans le portefeuille de l'utilisateur. Réponse 202 : le traitement est
+ * asynchrone, le suivi se fait via GET /api/cg/user/status/:id (existant).
  */
 router.post('/:code/import', authMiddleware, upload.array('files', 10), async (req: any, res: Response) => {
   if (!requireConnectorsEnabled(req, res)) return;
+  const consent = req.body?.consent;
+  if (consent !== 'true' && consent !== true) {
+    return res.status(400).json({
+      error: 'CONSENT_REQUIRED',
+      message:
+        'Merci de cocher la case de consentement : vous autorisez BienCouvert à traiter les documents que vous téléchargez depuis votre espace client, pour détecter et analyser vos contrats.',
+    });
+  }
   try {
     const config = getConnector(req.params.code);
     const files = (req.files || []) as Express.Multer.File[];

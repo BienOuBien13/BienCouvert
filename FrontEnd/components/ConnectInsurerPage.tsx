@@ -4,8 +4,11 @@
 // L'utilisateur se connecte LUI-MÊME sur le site de l'assureur (nouvel
 // onglet) : BienCouvert ne voit jamais son mot de passe. Il télécharge ensuite
 // ses documents (conditions particulières, attestations…) et les dépose ici :
-// ils sont détectés automatiquement (assureur, type, formule) puis chargés
-// dans le pipeline d'ingestion existant.
+// ils sont détectés automatiquement (assureur, type, formule), dédupliqués
+// (conditions générales déjà en base, document déjà importé) puis chargés
+// dans le pipeline d'ingestion existant — et chaque contrat détecté est créé
+// (ou retrouvé) directement dans son portefeuille, sans ajout manuel.
+// L'import exige le consentement explicite de l'utilisateur (case à cocher).
 // Fonctionnalité derrière le feature flag serveur CONNECTORS_ENABLED
 // (403 tant que la validation DPO n'est pas obtenue).
 // =============================================================================
@@ -48,6 +51,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
   const [loadingList, setLoadingList] = useState(true);
   const [error, setError] = useState('');
   const [disabledFlag, setDisabledFlag] = useState(false);
+  const [consentGiven, setConsentGiven] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -93,11 +97,11 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
   };
 
   const handleImport = async () => {
-    if (!selected || files.length === 0) return;
+    if (!selected || files.length === 0 || !consentGiven) return;
     setLoading(true);
     setError('');
     try {
-      const result = await importConnectorDocuments(selected.code, files);
+      const result = await importConnectorDocuments(selected.code, files, consentGiven);
       setImportResult(result);
       setStep('done');
       onImported?.();
@@ -116,6 +120,14 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
     } catch (e: any) {
       setError(e?.message || 'Impossible de révoquer cette connexion.');
     }
+  };
+
+  const resetSelection = () => {
+    setStep('select');
+    setSelected(null);
+    setFiles([]);
+    setImportResult(null);
+    setConsentGiven(false);
   };
 
   if (loadingList) {
@@ -162,7 +174,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
         </h1>
         <p className="text-sm text-slate-600 mt-1">
           Connectez-vous à votre espace client, téléchargez vos documents, déposez-les ici :
-          BienCouvert détecte vos contrats automatiquement.
+          BienCouvert détecte vos contrats automatiquement et les ajoute à votre portefeuille.
         </p>
         <p className="text-xs text-slate-500 mt-2 flex items-start gap-1.5">
           <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600" />
@@ -206,7 +218,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
           <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
             <div className="flex items-center justify-between">
               <h2 className="font-black text-slate-900">{selected.name}</h2>
-              <button onClick={() => { setStep('select'); setSelected(null); setFiles([]); setImportResult(null); }} className="text-xs text-slate-500 underline">
+              <button onClick={resetSelection} className="text-xs text-slate-500 underline">
                 Changer d’assureur
               </button>
             </div>
@@ -276,16 +288,31 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
                     ))}
                   </ul>
                 )}
+                <label className="flex items-start gap-2 text-sm bg-slate-50 border border-slate-200 rounded-xl p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={consentGiven}
+                    onChange={(e) => setConsentGiven(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="text-slate-700">
+                    J’autorise BienCouvert à traiter les documents que je télécharge depuis mon espace client {selected.name},
+                    pour détecter et analyser mes contrats. Mes identifiants {selected.name} ne sont jamais transmis.
+                  </span>
+                </label>
                 <div className="flex gap-2">
                   <button onClick={() => setStep('guide')} className="px-4 py-3 bg-white border border-slate-200 rounded-2xl font-bold text-sm">Retour</button>
                   <button
                     onClick={handleImport}
-                    disabled={files.length === 0 || loading}
+                    disabled={files.length === 0 || loading || !consentGiven}
                     className="flex-1 px-4 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-sm disabled:opacity-50"
                   >
                     {loading ? 'Analyse en cours…' : `Détecter et charger ${files.length} document${files.length > 1 ? 's' : ''}`}
                   </button>
                 </div>
+                {!consentGiven && files.length > 0 && (
+                  <p className="text-xs text-slate-500">Cochez la case de consentement ci-dessus pour lancer la détection.</p>
+                )}
               </div>
             )}
 
@@ -295,7 +322,7 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
                   <CheckCircle2 className="w-5 h-5" /> {importResult.imported.length} document{importResult.imported.length > 1 ? 's' : ''} chargé{importResult.imported.length > 1 ? 's' : ''}
                 </p>
                 {importResult.imported.map((doc) => (
-                  <div key={doc.userCgId} className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-sm">
+                  <div key={doc.fileName} className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-sm">
                     <p className="font-bold text-slate-900">{doc.fileName}</p>
                     <p className="text-slate-700">
                       Détecté : {DOC_TYPE_LABELS[doc.classification.documentType] ?? doc.classification.documentType}
@@ -305,8 +332,23 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
                     {doc.classification.contractNumber && (
                       <p className="text-slate-500 text-xs">N° de contrat : {doc.classification.contractNumber}</p>
                     )}
+                    {doc.alreadyPresent && doc.alreadyPresentKind === 'central_cg' && (
+                      <p className="text-emerald-700 text-xs mt-1">Conditions générales déjà dans notre base — rattachée à votre contrat, pas de nouvel import.</p>
+                    )}
+                    {doc.alreadyPresent && doc.alreadyPresentKind === 'user_cg' && (
+                      <p className="text-emerald-700 text-xs mt-1">Document déjà importé précédemment — rattaché à votre contrat, sans doublon.</p>
+                    )}
+                    {doc.policyCreated && doc.policyId && (
+                      <p className="text-emerald-700 text-xs mt-1">Contrat créé dans votre portefeuille.</p>
+                    )}
+                    {doc.policyId && !doc.policyCreated && (
+                      <p className="text-slate-500 text-xs mt-1">Contrat déjà présent dans votre portefeuille.</p>
+                    )}
+                    {doc.policyNote && (
+                      <p className="text-amber-700 text-xs mt-1">{doc.policyNote}</p>
+                    )}
                     {doc.classification.confidence < 0.5 && (
-                      <p className="text-amber-700 text-xs mt-1">Détection incertaine — vérifiez le contrat après l’ajout au portefeuille.</p>
+                      <p className="text-amber-700 text-xs mt-1">Détection incertaine — vérifiez le contrat dans votre portefeuille.</p>
                     )}
                   </div>
                 ))}
@@ -317,8 +359,8 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
                   </div>
                 ))}
                 <p className="text-xs text-slate-500">
-                  Vos documents sont en cours d’analyse. Retrouvez-les dans votre portefeuille,
-                  puis ajoutez chaque contrat détecté depuis la page « Ajouter des contrats ».
+                  Vos contrats détectés ont été créés (ou retrouvés) dans votre portefeuille.
+                  Vos documents sont en cours d’analyse : les garanties apparaîtront dans chaque contrat.
                 </p>
                 <button onClick={onBack} className="px-5 py-3 bg-gradient-to-r from-primary-600 to-cyan-600 text-white rounded-2xl font-black text-sm">
                   Voir mon portefeuille

@@ -130,27 +130,17 @@ export const maifConnector: InsurerConnectorConfig = {
     {
       order: 1,
       title: 'Ouvrez votre espace MAIF',
-      detail: 'Cliquez sur le bouton ci-dessous : il ouvre maif.fr dans un nouvel onglet. Cliquez ensuite sur « Mon compte » en haut à droite.',
+      detail: 'Cliquez sur le bouton ci-dessous : il ouvre maif.fr dans un nouvel onglet. Cliquez ensuite sur « Mon compte » en haut à droite, et connectez-vous avec votre e-mail ou votre numéro de sociétaire (7 chiffres + 1 lettre, sur votre avis d’échéance) et votre mot de passe / code personnel. BienCouvert ne voit jamais ces identifiants.',
     },
     {
       order: 2,
-      title: 'Connectez-vous avec vos identifiants MAIF',
-      detail: 'Saisissez votre adresse e-mail ou votre numéro de sociétaire (7 chiffres + 1 lettre, sur votre avis d’échéance), puis votre mot de passe / code personnel. BienCouvert ne voit jamais ces identifiants : vous les tapez uniquement sur le site de la MAIF.',
+      title: 'Téléchargez vos documents',
+      detail: 'Dans « Mes contrats », ouvrez chaque contrat (auto, habitation, santé…) et téléchargez ses conditions particulières et ses attestations au format PDF. Le relevé d’informations auto est dans « Mes documents ».',
     },
     {
       order: 3,
-      title: 'Retrouvez vos contrats',
-      detail: 'Dans « Mes contrats », ouvrez chaque contrat (auto, habitation, santé…) : vous y trouverez vos attestations et vos documents contractuels.',
-    },
-    {
-      order: 4,
-      title: 'Téléchargez vos documents',
-      detail: 'Téléchargez vos conditions particulières et vos attestations au format PDF (rubrique « Mes documents » pour le relevé d’informations auto).',
-    },
-    {
-      order: 5,
       title: 'Déposez-les ici',
-      detail: 'Glissez vos PDF dans la zone ci-dessous : BienCouvert détecte automatiquement l’assureur, le type de contrat et la formule, puis les charge dans votre portefeuille.',
+      detail: 'Glissez vos PDF dans la zone ci-dessous : BienCouvert détecte automatiquement l’assureur, le type de contrat, le numéro et la formule, rattache les conditions générales déjà connues (sans les ré-importer) et crée vos contrats dans votre portefeuille.',
     },
   ],
   contractsPageHint: 'Rubrique « Mes contrats » de l’espace personnel.',
@@ -159,6 +149,7 @@ export const maifConnector: InsurerConnectorConfig = {
   notes: [
     'La MAIF parle de « code personnel » et d’« appareils de confiance » : une vérification supplémentaire peut être demandée sur un nouvel appareil.',
     'L’application mobile « MAIF & Moi » donne accès aux mêmes documents.',
+    'La récupération 100 % automatique (sans téléchargement) demanderait une extension navigateur : ce n’est pas encore disponible, le dépôt de vos PDF fait le lien.',
     'Les parsers HTML sont en version 1 : leur fiabilité sur les vraies pages MAIF doit être validée pendant le pilote.',
   ],
   parserVersion: 1,

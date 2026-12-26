@@ -4,6 +4,8 @@
 // Appelle les routes /api/connectors (feature flag CONNECTORS_ENABLED côté
 // serveur — 403 CONNECTORS_DISABLED tant que la validation DPO n'est pas
 // obtenue). Aucun identifiant assureur ne transite jamais par ce service.
+// L'import exige le consentement explicite de l'utilisateur (case à cocher
+// dans l'interface, champ `consent=true` envoyé au serveur).
 // =============================================================================
 
 import { API_URL } from './apiUrl';
@@ -46,8 +48,18 @@ export interface DocumentClassification {
 
 export interface ImportedDocument {
   fileName: string;
-  userCgId: number;
+  /** Id user_cg créé, ou null si la CG a été rattachée à la base centrale. */
+  userCgId: number | null;
   classification: DocumentClassification;
+  /** true quand le document n'a pas été ré-importé (déjà présent). */
+  alreadyPresent?: boolean;
+  alreadyPresentKind?: 'central_cg' | 'user_cg';
+  centralCgId?: number | null;
+  duplicateOfUserCgId?: number | null;
+  /** Contrat du portefeuille (créé par cet import, ou déjà existant). */
+  policyId?: number | null;
+  policyCreated?: boolean;
+  policyNote?: string | null;
 }
 
 export interface ImportResult {
@@ -92,9 +104,10 @@ export async function getConnector(code: string): Promise<ConnectorInfo> {
   return handleResponse(res);
 }
 
-export async function importConnectorDocuments(code: string, files: File[]): Promise<ImportResult> {
+export async function importConnectorDocuments(code: string, files: File[], consent: boolean): Promise<ImportResult> {
   const csrfToken = await getCsrfToken();
   const formData = new FormData();
+  formData.append('consent', consent ? 'true' : 'false');
   for (const file of files) formData.append('files', file);
   const res = await fetch(`${API_URL}/api/connectors/${encodeURIComponent(code)}/import`, {
     method: 'POST',
