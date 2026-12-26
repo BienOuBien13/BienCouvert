@@ -1,0 +1,57 @@
+* { box-sizing: border-box; }
+body {
+  width: 340px;
+  margin: 0;
+  padding: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  color: #1e293b;
+  background: #fff;
+}
+.hidden { display: none !important; }
+header { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+.logo { width: 40px; height: 40px; }
+h1 { font-size: 15px; margin: 0; }
+.subtitle { margin: 2px 0 0; color: #64748b; font-size: 12px; }
+.error {
+  background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
+  border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; font-size: 12px;
+}
+.hint { color: #475569; margin: 0 0 10px; line-height: 1.45; }
+.privacy { color: #64748b; font-size: 11px; line-height: 1.45; margin: 10px 0 0; }
+label { display: block; font-weight: 600; margin: 10px 0 4px; }
+input {
+  width: 100%; padding: 10px; font-size: 18px; letter-spacing: 6px; text-align: center;
+  border: 1px solid #cbd5e1; border-radius: 8px;
+}
+.btn {
+  display: block; width: 100%; padding: 10px; margin: 8px 0; border: 0; border-radius: 8px;
+  font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.primary { background: #0f766e; color: #fff; }
+.btn.secondary { background: #f1f5f9; color: #0f766e; border: 1px solid #cbd5e1; }
+.device {
+  background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px;
+  padding: 8px 10px; font-size: 12px; margin-bottom: 10px; line-height: 1.5;
+}
+.actions { display: flex; gap: 8px; }
+.actions .btn { flex: 1; }
+.docs { margin: 6px 0; }
+.doc {
+  display: flex; justify-content: space-between; gap: 8px;
+  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;
+  padding: 8px 10px; margin-bottom: 6px; font-size: 12px;
+}
+.doc .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc .type {
+  flex-shrink: 0; font-size: 11px; font-weight: 700; color: #0f766e;
+  background: #ccfbf1; border-radius: 6px; padding: 2px 6px; height: fit-content;
+}
+.result { font-size: 12px; line-height: 1.5; margin: 8px 0; }
+.result .ok { color: #166534; }
+.result .warn { color: #92400e; }
+.recent { font-size: 11px; color: #64748b; margin: 8px 0; line-height: 1.5; }
+.footer-actions { display: flex; justify-content: space-between; margin-top: 10px; }
+.link { background: none; border: 0; color: #0f766e; cursor: pointer; font-size: 12px; padding: 4px 0; }
+.link.danger { color: #b91c1c; }

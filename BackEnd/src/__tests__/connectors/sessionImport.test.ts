@@ -31,17 +31,18 @@ N° de contrat : 9876543210
 
 function makeDeps(overrides: Partial<ImportDeps> = {}): { deps: ImportDeps; calls: any[] } {
   const calls: any[] = [];
-  let nextId = 100;
+  let nextUserCgId = 100;
+  let nextPolicyId = 200;
   const deps: ImportDeps = {
     query: jest.fn(async (text: string, params?: any[]) => {
       calls.push({ text: text.slice(0, 60), params });
       if (text.includes('INSERT INTO user_cg')) {
-        return { rows: [{ id: nextId++ }] };
+        return { rows: [{ id: nextUserCgId++ }] };
       }
       if (text.includes('INSERT INTO policies')) {
-        return { rows: [{ id: nextId++ }] };
+        return { rows: [{ id: nextPolicyId++ }] };
       }
-      if (text.includes('COUNT(*) FROM policies')) {
+      if (text.includes('COUNT(*)')) {
         return { rows: [{ cnt: '0' }] };
       }
       if (text.includes('FROM insurer_connections')) {
@@ -140,7 +141,7 @@ describe('importConnectorDocuments (simulé)', () => {
       query: jest.fn(async (text: string) => {
         if (text.includes('INSERT INTO user_cg')) return { rows: [{ id: 100 }] };
         if (text.includes('INSERT INTO policies')) return { rows: [{ id: 101 }] };
-        if (text.includes('COUNT(*) FROM policies')) return { rows: [{ cnt: '0' }] };
+        if (text.includes('COUNT(*)')) return { rows: [{ cnt: '0' }] };
         if (text.includes('insurer_connections')) {
           const err: any = new Error('relation "insurer_connections" does not exist');
           err.code = '42P01';
@@ -167,7 +168,7 @@ describe('importConnectorDocuments (simulé)', () => {
           return { rows: [{ id: 7, content_text: MAIF_CG_TEXT, page_text: MAIF_CG_TEXT }] };
         }
         if (text.includes('INSERT INTO policies')) return { rows: [{ id: 102 }] };
-        if (text.includes('COUNT(*) FROM policies')) return { rows: [{ cnt: '0' }] };
+        if (text.includes('COUNT(*)')) return { rows: [{ cnt: '0' }] };
         if (text.includes('INSERT INTO user_cg')) return { rows: [{ id: 100 }] };
         return { rows: [] };
       }),
@@ -205,11 +206,16 @@ describe('importConnectorDocuments (simulé)', () => {
   it('CP déjà importée par le même utilisateur : pas de doublon, contrat retrouvé', async () => {
     const { deps } = makeDeps({
       query: jest.fn(async (text: string) => {
+        if (text.includes("metadata->>'sha256'")) {
+          // Déduplication par hash : ce PDF précis n'a jamais été importé
+          // (le doublon détecté ici l'est par n° de contrat, voir ci-dessous).
+          return { rows: [] };
+        }
         if (text.includes('FROM user_cg') && text.includes('owner = $1')) {
           return { rows: [{ id: 55 }] };
         }
         if (text.includes('INSERT INTO policies')) return { rows: [{ id: 103 }] };
-        if (text.includes('COUNT(*) FROM policies')) return { rows: [{ cnt: '1' }] };
+        if (text.includes('COUNT(*)')) return { rows: [{ cnt: '1' }] };
         if (text.includes('INSERT INTO user_cg')) return { rows: [{ id: 100 }] };
         return { rows: [] };
       }),
@@ -239,7 +245,7 @@ describe('importConnectorDocuments (simulé)', () => {
     const { deps } = makeDeps({
       query: jest.fn(async (text: string) => {
         if (text.includes('INSERT INTO user_cg')) return { rows: [{ id: 100 }] };
-        if (text.includes('COUNT(*) FROM policies')) return { rows: [{ cnt: '10' }] };
+        if (text.includes('COUNT(*)')) return { rows: [{ cnt: '10' }] };
         return { rows: [] };
       }),
     });

@@ -127,6 +127,46 @@ export async function initInsurerConnectionsTable(): Promise<void> {
   }
 }
 
+/** Initialise les tables de l'extension navigateur (migration 017) */
+export async function initExtensionDevicesTable(): Promise<void> {
+  try {
+    // Codes d'appariement à 6 chiffres (hashés, TTL 10 min, usage unique) et
+    // tokens d'appareil opaques (hashés, 90 jours, révocables). Aucun
+    // identifiant assureur, aucun secret en clair. Voir docs/connectors.md.
+    await query(`
+      CREATE TABLE IF NOT EXISTS extension_pairing_codes (
+        id            SERIAL PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        insurer_code  VARCHAR(20),
+        code_hash     VARCHAR(64) NOT NULL,
+        expires_at    TIMESTAMPTZ NOT NULL,
+        used_at       TIMESTAMPTZ,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await query(`CREATE INDEX IF NOT EXISTS idx_pairing_codes_hash ON extension_pairing_codes(code_hash)`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_pairing_codes_user ON extension_pairing_codes(user_id)`);
+    await query(`
+      CREATE TABLE IF NOT EXISTS extension_devices (
+        id            SERIAL PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_name   VARCHAR(120) NOT NULL DEFAULT 'Extension navigateur',
+        token_hash    VARCHAR(64) NOT NULL UNIQUE,
+        status        VARCHAR(20) NOT NULL DEFAULT 'active',
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_used_at  TIMESTAMPTZ,
+        expires_at    TIMESTAMPTZ NOT NULL,
+        revoked_at    TIMESTAMPTZ
+      )
+    `);
+    await query(`CREATE INDEX IF NOT EXISTS idx_extension_devices_user ON extension_devices(user_id)`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_extension_devices_token ON extension_devices(token_hash)`);
+    console.log('✅ Tables extension navigateur prêtes');
+  } catch (err: any) {
+    console.error('❌ initExtensionDevicesTable:', err.message);
+  }
+}
+
 /** Purge automatique des tokens expirés (à appeler périodiquement) */
 export async function purgeExpiredTokens(): Promise<void> {
   try {

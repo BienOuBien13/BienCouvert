@@ -23,6 +23,7 @@ import {
   revokeConnection,
 } from '../services/connectorService';
 import type { ConnectorConnection, ConnectorInfo, ImportResult } from '../services/connectorService';
+import ExtensionPairing from './ExtensionPairing';
 
 interface Props {
   onBack: () => void;
@@ -212,6 +213,8 @@ export default function ConnectInsurerPage({ onBack, onImported }: Props) {
           )}
         </div>
       )}
+
+      <ExtensionPairing />
 
       {step !== 'select' && selected && (
         <div className="space-y-5">

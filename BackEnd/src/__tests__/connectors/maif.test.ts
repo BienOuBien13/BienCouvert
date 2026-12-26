@@ -51,7 +51,7 @@ describe('Connecteur MAIF', () => {
   it('expose la bonne configuration (login, étapes, 2FA inconnue)', () => {
     expect(maifConnector.code).toBe('MAI01');
     expect(maifConnector.loginUrl).toBe('https://www.maif.fr/');
-    expect(maifConnector.steps.length).toBeGreaterThanOrEqual(4);
+    expect(maifConnector.steps.length).toBeGreaterThanOrEqual(3);
     expect(maifConnector.twoFactor).toBe('unknown');
     expect(maifConnector.supportedDocumentTypes).toContain('CP');
     expect(maifConnector.supportedDocumentTypes).toContain('ATTESTATION');

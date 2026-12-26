@@ -83,6 +83,8 @@ export interface ImportOptions {
   files: ConnectorFileInput[];
   /** Laisser l'import créer la fiche de connexion (défaut : oui). */
   recordConnection?: boolean;
+  /** Provenance tracée dans les métadonnées (défaut : `connector:<code>`). */
+  source?: string;
 }
 
 const MAX_FILES = 10;
@@ -317,7 +319,8 @@ async function insertUserCg(
   deps: ImportDeps,
   opts: ImportOptions,
   file: ConnectorFileInput,
-  classification: DocumentClassification
+  classification: DocumentClassification,
+  sha256: string
 ): Promise<number> {
   const insuranceTypeCode = classification.insuranceTypeCode || 'AUT01';
   const typeLabel = classification.insuranceTypeLabel || classification.insuranceTypeCode || 'Contrat';
@@ -343,7 +346,8 @@ async function insertUserCg(
       JSON.stringify({
         insurer_name: classification.insurerName,
         insurance_type_name: typeLabel,
-        source: `connector:${opts.insurerCode.toLowerCase()}`,
+        source: opts.source ?? `connector:${opts.insurerCode.toLowerCase()}`,
+        sha256,
         uploaded_at: new Date().toISOString(),
         classification: {
           confidence: classification.confidence,
@@ -437,6 +441,21 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
         skipped.push({ fileName: file.originalname, reason: 'Seuls les fichiers PDF sont acceptés' });
         continue;
       }
+      // Déduplication par hash (connecteur manuel + extension v0.1) : un PDF
+      // déjà importé par cet utilisateur n'est jamais ré-ingéré.
+      const sha256 = createHash('sha256').update(file.buffer).digest('hex');
+      const existing = await deps.query(
+        `SELECT id FROM user_cg WHERE owner = $1 AND metadata->>'sha256' = $2 LIMIT 1`,
+        [opts.userEmail, sha256]
+      );
+      if (existing.rows.length > 0) {
+        skipped.push({
+          fileName: file.originalname,
+          reason: `Doublon : document déjà importé (user_cg #${existing.rows[0].id})`,
+        });
+        continue;
+      }
+
       const text = await deps.extractText(file.buffer).catch(() => '');
       const classification = classifyDocumentText(text || '', file.originalname);
 
@@ -514,7 +533,7 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
       }
 
       // 3. Nouveau document : insertion + pipeline, puis création du contrat.
-      const userCgId = await insertUserCg(deps, opts, file, classification);
+      const userCgId = await insertUserCg(deps, opts, file, classification, sha256);
       // Pipeline existant (extraction → embeddings → Vision → faits), en
       // arrière-plan : on ne bloque pas la réponse sur le traitement.
       deps

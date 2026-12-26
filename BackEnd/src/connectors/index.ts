@@ -9,3 +9,7 @@ export { axaConnector, parseAxaContractsPage, parseAxaDocumentsPage } from './ax
 export { classifyDocumentText } from './documentClassifier';
 export { importConnectorDocuments } from './sessionImport';
 export type { ImportDeps, ImportOptions, ImportResult, ImportedDocument, SkippedDocument, ConnectorFileInput } from './sessionImport';
+export { createPairingCode, redeemPairingCode, verifyDeviceToken, listDevices, revokeDevice, revokeOwnDevice, extensionAuthMiddleware } from './extensionDevices';
+export type { ExtensionDevice, DeviceAuthContext } from './extensionDevices';
+export { getExtensionSelectors, MAIF_SELECTORS_V1, EXTENSION_SELECTOR_VERSION } from './extensionSelectors';
+export type { ExtensionSelectorConfig } from './extensionSelectors';

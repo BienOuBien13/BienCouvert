@@ -16,12 +16,13 @@ import partnerRoutes from './routes/partner';
 import sinistreRoutes from './routes/sinistre';
 import adminRoutes from './routes/admin';
 import connectorsRoutes from './routes/connectors';
+import extensionRoutes from './routes/extension';
 import path from 'path';
 import './db';  // Initialisation de la connexion PostgreSQL
 import { initTelemetry } from './telemetry';
 import { initAuditTable } from './services/auditService';
 import { verifySmtpConnection } from './services/emailService';
-import { initPasswordResetsTable, initEmailVerificationsTable, initRdvRequestsTable, initPartnerTables, initInsurerConnectionsTable, purgeExpiredTokens } from './services/dbInitService';
+import { initPasswordResetsTable, initEmailVerificationsTable, initRdvRequestsTable, initPartnerTables, initInsurerConnectionsTable, initExtensionDevicesTable, purgeExpiredTokens } from './services/dbInitService';
 
 // -----------------------------------------------------------------------------
 // Point d'entrée principal du serveur backend AssurClair
@@ -300,6 +301,11 @@ app.use('/api/contact', csrfMiddleware, contactRoutes);                      // 
 app.use('/api/partner', csrfMiddleware, partnerRoutes);                      // 🤝 Vue partenaire
 app.use('/api/sinistre', csrfMiddleware, sinistreRoutes);                    // 🛡️ Assistant Sinistre
 app.use('/api/admin', csrfMiddleware, adminRoutes);                          // 🔬 Admin (non-régression, métriques)
+// 🔌 Extension navigateur : montée AVANT /api/connectors (sinon la route
+// /api/connectors/:code avalerait « extension » comme un code assureur) et
+// SANS csrfMiddleware — auth par token d'appareil Bearer, pas de CSRF
+// (voir routes/extension.ts). Feature flag CONNECTORS_ENABLED requis.
+app.use('/api/connectors/extension', extensionRoutes);
 app.use('/api/connectors', csrfMiddleware, connectorsRoutes);                // 🔌 Connexion assistée aux espaces assureurs (flag CONNECTORS_ENABLED, défaut OFF)
 
 // Les routes /api/admin/token-stats sont définies dans admin.ts (authMiddleware + adminMiddleware)
@@ -341,6 +347,7 @@ if (process.env.VERCEL !== '1') {
     await initRdvRequestsTable();
     await initPartnerTables();
     await initInsurerConnectionsTable();
+    await initExtensionDevicesTable();
     // Vérification connexion SMTP (non bloquante)
     verifySmtpConnection();
     // Purge quotidienne des tokens expirés

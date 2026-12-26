@@ -216,3 +216,88 @@ feu vert, en connaissance de cause. Ces questions restent à trancher :
   ouvrir → télécharger → déposer).
 - **L'activation Vercel** : `CONNECTORS_ENABLED=true` (Production + Preview)
   + redéploiement, à faire dans le dashboard Vercel.
+
+## 9. Extension navigateur (pilote MAIF, v0.1)
+
+Principe intangible : l'utilisateur se connecte **lui-même** dans son propre
+navigateur, sur maif.fr. L'extension ne voit jamais son mot de passe, ne se
+connecte jamais à sa place, ne stocke aucun identifiant, ne contourne aucune
+protection anti-bot. Elle ne lit que les liens de documents et ne transmet
+que les PDF que l'utilisateur choisit d'envoyer (clic « Envoyer », v0.1).
+
+### Architecture
+
+```
+Extension/                          — Manifest V3, non publiée (mode développeur)
+  manifest.json                     — permissions minimales (storage + tabs ; hôtes maif.fr + api.biencouvert.fr)
+  content.js                        — détection des liens PDF sur maif.fr, récupération avec la session
+  background.js                     — service worker : file d'envoi, appels API, état
+  popup.html/.css/.js               — appariement, analyse, envoi, état, dissociation
+  selectors-maif-v1.json            — sélecteurs v1 (copie embarquée ; la version API prime)
+BackEnd/src/connectors/
+  extensionDevices.ts               — codes d'appariement + tokens d'appareil opaques
+  extensionSelectors.ts             — sélecteurs versionnés (v1, génériques)
+BackEnd/src/routes/extension.ts     — API /api/connectors/extension/*
+FrontEnd/services/extensionService.ts + components/ExtensionPairing.tsx
+                                    — code d'appariement + appareils (dans ConnectInsurerPage)
+```
+
+### Endpoints (`/api/connectors/extension`, flag `CONNECTORS_ENABLED` requis)
+
+| Méthode | Route | Auth | Rôle |
+|---|---|---|---|
+| POST | `/pairing-code` | cookie + CSRF | Génère un code à 6 chiffres (10 min) |
+| POST | `/pair` | code à usage unique | Échange le code contre un token d'appareil opaque (90 jours) |
+| POST | `/import` | Bearer token d'appareil | Import PDF (multipart `files`, max 10, 4 Mo) → 202, déduplication par hash |
+| GET | `/status` | Bearer token d'appareil | État pour la popup (appareil, compte, derniers imports) |
+| GET | `/selectors?insurer=MAI01` | Bearer token d'appareil | Sélecteurs versionnés (v1) |
+| GET | `/devices` | cookie | Appareils associés au compte |
+| DELETE | `/devices/:id` | cookie + CSRF | Révoque un appareil |
+| DELETE | `/devices/me` | Bearer token d'appareil | L'extension révoque son propre appareil |
+
+Montage : `app.use('/api/connectors/extension', extensionRoutes)` **avant**
+`/api/connectors` dans `BackEnd/src/index.ts`, **sans** `csrfMiddleware` —
+l'auth Bearer opaque n'est pas une credential ambiante (même raisonnement
+que le bypass Capacitor). Seules les routes cookie (`/pairing-code`,
+`/devices/:id`) valident le CSRF (instance `doubleCsrf` locale, même secret).
+
+### Token d'appareil
+
+- Opaque, aléatoire (256 bits), stocké **hashé** (SHA-256) en base, jamais en
+  clair. Pas un JWT : il n'est accepté que par `extensionAuthMiddleware`
+  (les autres routes le rejetteraient via `jwt.verify`).
+- Validité 90 jours, révocable immédiatement (table `extension_devices`,
+  migration 017). `last_used_at` mis à jour en best-effort.
+- Code d'appariement : 6 chiffres, TTL 10 min, usage unique, stocké hashé
+  (table `extension_pairing_codes`, migration 017). Force brute bornée par
+  le rate limiting général (100 req / 15 min / IP).
+
+### Déduplication
+
+`importConnectorDocuments` calcule le SHA-256 de chaque PDF et refuse ceux
+dont le hash existe déjà pour l'utilisateur (`user_cg.metadata->>'sha256'`) :
+raison « Doublon », jamais ré-ingéré. La provenance est tracée dans les
+métadonnées (`source: "extension:mai01"`). Le même mécanisme sert l'import
+manuel des connecteurs.
+
+### Limites v0.1 (honnêtes)
+
+- Sélecteurs **génériques** (liens PDF + mots-clés du titre), non validés sur
+  les vraies pages MAIF — le pilote avec un vrai compte fixera la v2.
+- Envoi par clic uniquement (pas de détection en arrière-plan — v2).
+- Documents générés à la demande (lien non-PDF direct) : signalés, à déposer
+  manuellement.
+- Session MAIF expirée → l'extension demande une reconnexion, ne se
+  reconnecte jamais seule.
+
+### Points DPO / juridiques toujours ouverts (avant publication Store)
+
+- Consentement explicite (case à cocher) à ajouter ; le clic « Envoyer »
+  vaut consentement par envoi en v0.1 — à confirmer avec le DPO.
+- CGU MAIF : extraction automatisée interdite dans certains documents du
+  groupe ; position défendable (l'utilisateur agit dans son propre
+  navigateur, sur ses propres données) à confirmer par le DPO + position
+  écrite de MAIF si possible.
+- Données de santé potentielles (mutuelle) : consentement explicite requis.
+- Publication Chrome Web Store : politique de confidentialité, déclaration
+  des pratiques, compte développeur (5 $) — étape 4 du plan.

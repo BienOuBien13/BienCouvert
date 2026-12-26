@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>BienCouvert — Import MAIF</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>BienCouvert — Import MAIF</h1>
+      <p class="subtitle">Vos documents MAIF, vers votre portefeuille.</p>
+    </div>
+  </header>
+
+  <div id="error" class="error hidden"></div>
+
+  <!-- Vue : extension non associée -->
+  <section id="view-pair" class="hidden">
+    <p class="hint">
+      Pour associer cette extension à votre compte BienCouvert, générez un code
+      dans l’appli web, puis saisissez-le ici. Le code est valable 10 minutes.
+    </p>
+    <button id="btn-get-code" class="btn secondary">Obtenir un code dans BienCouvert</button>
+    <label for="pair-code">Code d’appariement (6 chiffres)</label>
+    <input id="pair-code" type="text" inputmode="numeric" autocomplete="one-time-code"
+           maxlength="6" placeholder="123456">
+    <button id="btn-pair" class="btn primary">Associer l’extension</button>
+    <p class="privacy">
+      L’extension ne voit jamais votre mot de passe MAIF : vous vous connectez
+      vous-même sur maif.fr, elle ne fait que récupérer les PDF que vous choisissez
+      d’envoyer.
+    </p>
+  </section>
+
+  <!-- Vue : extension associée -->
+  <section id="view-main" class="hidden">
+    <div id="device-info" class="device"></div>
+    <div class="actions">
+      <button id="btn-open-maif" class="btn secondary">Ouvrir maif.fr</button>
+      <button id="btn-scan" class="btn primary">Analyser mes documents MAIF</button>
+    </div>
+    <div id="docs" class="docs"></div>
+    <button id="btn-send" class="btn primary hidden">Envoyer à BienCouvert</button>
+    <div id="result" class="result"></div>
+    <div id="recent" class="recent"></div>
+    <div class="footer-actions">
+      <button id="btn-open-app" class="link">Voir mon portefeuille</button>
+      <button id="btn-unpair" class="link danger">Dissocier cet appareil</button>
+    </div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>
