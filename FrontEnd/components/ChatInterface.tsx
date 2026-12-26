@@ -9,8 +9,20 @@ import { sendMessageToAssistant, sendMessageToAssistantStream, connectLiveSessio
 // Rendu Markdown simplifié : gère liens [text](url), gras, titres, listes
 // Les liens vers les CG deviennent des <a> cliquables pointant vers le PDF
 // ─────────────────────────────────────────────────────────────────────────────
+// 🔒 Sécurité (audit 26/12) : échapper le HTML brut AVANT la conversion
+// Markdown — sinon un contenu repris via le RAG (document piégé) peut
+// injecter du HTML/JS exécuté via dangerouslySetInnerHTML.
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function renderMarkdown(text: string): string {
-  const lines = text.split('\n');
+  const lines = escapeHtml(text).split('\n');
   const parts: string[] = [];
   let inList = false;
 

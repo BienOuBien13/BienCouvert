@@ -6,16 +6,13 @@ import {
 import { fetchCsrfToken } from '../services/authService';
 import { API_URL } from '../services/apiUrl';
 
-const TOKEN_KEY = 'assurclair_token';
-
 const apiFetch = async (endpoint: string, options: RequestInit = {}) => {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
   const isMutating = options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase());
   let csrfToken = null;
   if (isMutating) csrfToken = await fetchCsrfToken();
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
-    ...(token && { Authorization: `Bearer ${token}` }),
     ...(isMutating && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
     ...options.headers,
   };

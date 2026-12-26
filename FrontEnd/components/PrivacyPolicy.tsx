@@ -284,7 +284,7 @@ export default function PrivacyPolicy({ onBack }: PrivacyPolicyProps) {
             
             <p className="text-slate-700 mb-4">Nous utilisons uniquement des cookies strictement nécessaires :</p>
             <ul className="space-y-2 text-slate-700">
-              <li>• <strong>assurclair_token</strong> : JWT pour l'authentification (localStorage)</li>
+              <li>• <strong>token</strong> : JWT d'authentification (cookie httpOnly, inaccessible depuis JavaScript)</li>
               <li>• <strong>assurclair_current_user</strong> : Informations utilisateur en cache (localStorage)</li>
             </ul>
             <p className="text-slate-700 mt-4">
