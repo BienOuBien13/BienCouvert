@@ -3,7 +3,7 @@
  * Utilise Gemini Vision pour comprendre la structure visuelle des tableaux
  */
 
-import { getAiClient } from './geminiService';
+import { getAiClient, GEMINI_MODEL } from './geminiService';
 import { Pool } from 'pg';
 
 interface TableCell {
@@ -32,6 +32,17 @@ interface CoverageFact {
   coverage_amount?: string;
   franchise?: string;
 }
+
+/**
+ * Garde-fous (26/12/2026, cf. 62 faits MAAF faux : formula_label =
+ * « Montant du capital garanti ») : un en-tête de colonne de formule ne doit
+ * jamais être un intitulé de montant / plafond / procédure. Un tableau dont
+ * un en-tête ressemble à un montant a été mal classé : on le rejette plutôt
+ * que d'écrire des faits faux. La colonne « Pages » (renvoi au chapitre de la
+ * garantie) n'est pas une formule : elle est ignorée avec ses cellules.
+ */
+const NON_FORMULA_HEADER = /montant|plafond|franchise|capital|proc[eé]dure|r[eé]f[eé]rence|interventions?|frais|taux|pourcentage|t\.t\.c|h\.t\./i;
+const NON_FORMULA_COLUMN = /^pages?$/i;
 
 /**
  * Tronque un libellé à une longueur maximale raisonnable.
@@ -170,7 +181,10 @@ export async function extractTableFromPageImage(
       return null;
     }
 
-    const model = ai.getGenerativeModel({ model: 'gemini-2.5-flash' });
+    // GEMINI_MODEL (geminiService) : 'gemini-3.5-flash-lite' par défaut —
+    // 'gemini-2.5-flash' répond 404 pour les nouvelles clés AI Studio, et la
+    // Vision ne tournerait donc jamais en production avec le modèle codé en dur.
+    const model = ai.getGenerativeModel({ model: GEMINI_MODEL });
 
     // ── Bloc de contexte injecté quand des en-têtes de pages précédentes sont connus ──
     const continuationContext = (knownFormulaHeaders && knownFormulaHeaders.length > 0)
@@ -191,6 +205,15 @@ ${knownFormulaHeaders.map((h, i) => `  ${i + 1}. "${h}"`).join('\n')}
     const prompt = `Tu es un expert en analyse de tableaux de garanties d'assurance français.
 Analyse cette image de page PDF et extrait la matrice complète garanties × formules.
 ${continuationContext}
+═══ ÉTAPE 0 — LE TABLEAU EST-IL UN TABLEAU DE GARANTIES × FORMULES ? (CRITIQUE — faire AVANT toute extraction) ═══
+Réponds {"has_table": false} si le tableau n'a PAS des formules d'assurance nommées en colonnes. Rejette en particulier :
+- les tableaux de capitaux (colonnes « Montant du capital garanti », montants par taux d'invalidité, plafonds d'indemnisation génériques)
+- les barèmes d'honoraires ou de procédures (colonnes « Référence / Procédure / Montant TTC / Montant HT »)
+- les tableaux de frais (fractionnement, cotisation) ou « Interventions » / assistance sans colonnes de formules
+- tout tableau dont les colonnes sont des montants, des pourcentages ou des procédures au lieu de noms de formules
+En cas de doute, rejette : un tableau rejeté vaut mieux que des faits faux.
+
+
 ═══ ÉTAPE 1 — LÉGENDE (CRITIQUE — faire AVANT toute extraction) ═══
 Cherche PARTOUT sur la page une légende, un encadré "Légende", "Symboles", une note de bas de page ou un texte explicatif des symboles.
 Exemples fréquents :
@@ -206,6 +229,7 @@ Identifie la LIGNE D'EN-TÊTES du tableau (noms des formules/produits).
 - Si les en-têtes couvrent plusieurs lignes (ex: zone géographique + nom formule), concatène : "Zone Europe — FORMULE 1"
 - Si cette page est une suite (voir contexte ci-dessus) et que les en-têtes ne sont pas visibles, utilise les noms fournis dans le contexte.
 - La première colonne s'appelle toujours "Garanties" (ou son équivalent visible).
+- Les en-têtes des colonnes de formules doivent être les NOMS EXACTS des formules (ex : « Tiers Eco », « Tous Risques Confort ») — jamais un intitulé de montant, de plafond ou de procédure. Si un en-tête ressemble à un montant (« Montant du capital garanti », « Plafond », « Franchise », « Taux », « % »), ce n'est PAS un tableau de garanties : réponds {"has_table": false}.
 
 ═══ ÉTAPE 3 — EXTRACTION DES LIGNES ═══
 Pour chaque cellule, APPLIQUE la légende pour normaliser la valeur :
@@ -230,6 +254,7 @@ Si PAS de légende explicite, applique ce décodage standard :
 5. Identifie TOUTES les colonnes de formules, sans en oublier.
 6. Symbole inconnu non présent dans la légende → mets le symbole exact tel quel.
 7. Si un montant est présent dans la cellule (ex: "1 000 €", "100%"), inclure le montant en plus du statut.
+8. ALIGNEMENT DES COLONNES (CRITIQUE) : les colonnes sont serrées et les noms de formules se ressemblent — ne te fie JAMAIS à la position seule. Pour CHAQUE cellule, vérifie l'en-tête verticalement au-dessus d'elle et rattache la valeur au nom exact de sa colonne. Une cellule vide n'est pas la cellule voisine : si la case est vide, mets "" (chaîne vide), pas le symbole de la colonne d'à côté.
 
 ═══ FORMAT JSON STRICT (aucun autre texte) ═══
 {
@@ -310,6 +335,15 @@ RÉPONDS UNIQUEMENT AVEC LE JSON.`;
     const headers: string[] = parsed.headers || [];
     const formulaHeaders = headers.slice(1); // col 0 = "Garanties"
 
+
+    // Garde-fou (26/12/2026) : si un en-tête de formule ressemble à un montant /
+    // plafond / procédure, le tableau a été mal classé — on le rejette ici,
+    // avant même de le convertir en faits (même garde-fou dans tableToFacts).
+    const badVisionHeader = formulaHeaders.find(h => NON_FORMULA_HEADER.test(h));
+    if (badVisionHeader) {
+      console.log(`⛔ [extractTable] En-tête non-formule détecté (« ${badVisionHeader} ») — tableau rejeté`);
+      return null;
+    }
     // Normaliser les lignes en format objet {guarantee, formulas} quel que soit le format Gemini
     const rawRows: any[] = parsed.rows || [];
     const rows = rawRows
@@ -369,6 +403,19 @@ export function tableToFacts(
   
   // Les headers commencent après "Garanties" (première colonne)
   const formulaHeaders = table.headers.slice(1);
+
+  // Garde-fou (26/12/2026, cf. 62 faits MAAF faux) : un en-tête de formule ne
+  // doit jamais être un intitulé de montant / plafond / procédure. Si c'est le
+  // cas, le tableau a été mal classé : on rejette tout le tableau plutôt que
+  // d'écrire des faits faux. La colonne « Pages » n'est pas une formule : ses
+  // cellules sont ignorées sans décaler l'alignement des autres colonnes.
+  const isFormulaColumn = formulaHeaders.map(h => !NON_FORMULA_COLUMN.test(h.trim()));
+  if (!isFormulaColumn.some(Boolean)) return [];
+  const badHeader = formulaHeaders.find((h, idx) => isFormulaColumn[idx] && NON_FORMULA_HEADER.test(h));
+  if (badHeader) {
+    console.log(`   ⛔ [tableToFacts] En-tête non-formule détecté (« ${badHeader} ») — tableau rejeté`);
+    return [];
+  }
   
   table.rows.forEach((row: any, rowIndex) => {
     // Support dual format:
@@ -389,6 +436,7 @@ export function tableToFacts(
 
     // Collecter les valeurs de formule pour cette ligne
     const cellValues: string[] = formulaHeaders.map((formulaLabel, colIndex) => {
+      if (!isFormulaColumn[colIndex]) return '';
       const formulaKey = normalizeFormulaKey(formulaLabel);
       if (isArrayRow) {
         const rawCell = row[colIndex + 1];
@@ -411,6 +459,7 @@ export function tableToFacts(
     }
 
     formulaHeaders.forEach((formulaLabel, colIndex) => {
+      if (!isFormulaColumn[colIndex]) return; // colonne non-formule (« Pages »…)
       const formulaKey = normalizeFormulaKey(formulaLabel);
       const symbol = cellValues[colIndex];
 
