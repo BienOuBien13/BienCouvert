@@ -22,6 +22,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Cible de partage : recevoir des PDF depuis une autre appli
+                 (MAIF, Fichiers, Gmail...) — 1 geste, sans ouvrir BienCouvert
+                 d'abord. Le plugin ShareReceiverPlugin traite l'intention ;
+                 MainActivity reste singleTask et exported (déjà le cas). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+
         </activity>
 
         <provider

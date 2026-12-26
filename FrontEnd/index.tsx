@@ -18,6 +18,19 @@ if (Capacitor.isNativePlatform()) {
   Keyboard.setAccessoryBarVisible({ isVisible: true }).catch(() => {});
 }
 
+// PWA : cible de partage (Web Share Target). Le service worker intercepte le
+// POST /partage envoyé par Android quand l'utilisateur partage des PDF vers
+// BienCouvert, les stocke en IndexedDB et redirige vers la page /partage.
+// Pas de service worker en natif Capacitor (le partage est géré par le plugin
+// ShareReceiver) — ni hors HTTPS (le SW exige un contexte sécurisé).
+if ('serviceWorker' in navigator && !Capacitor.isNativePlatform()) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.warn('Service worker (partage) non enregistré :', err);
+    });
+  });
+}
+
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error("Could not find root element to mount to");

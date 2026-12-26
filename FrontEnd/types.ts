@@ -11,7 +11,7 @@ export enum PolicyType {
   OTHER = 'Autre'
 }
 
-export type AppView = 'home' | 'add' | 'smart-add' | 'policies' | 'chat' | 'analysis' | 'coverage' | 'experts' | 'profile' | 'admin' | 'monitoring' | 'sync' | 'contact' | 'partner' | 'sinistre' | 'my-cg' | 'connect';
+export type AppView = 'home' | 'add' | 'smart-add' | 'policies' | 'chat' | 'analysis' | 'coverage' | 'experts' | 'profile' | 'admin' | 'monitoring' | 'sync' | 'contact' | 'partner' | 'sinistre' | 'my-cg' | 'connect' | 'share';
 
 export interface User {
   id: string;
@@ -22,6 +22,8 @@ export interface User {
   isAdmin?: boolean;
   isPartner?: boolean;           // Accès à la vue partenaire (courtier)
   geminiAiConsent?: boolean;  // Consentement pour traitement par Google Gemini AI
+  autoImportConsent?: boolean;   // Import automatique des documents partagés (PWA + Android) — révocable dans Profil
+  autoImportConsentAt?: string | null; // Horodatage de l'activation (null si révoqué / jamais activé)
 }
 
 export interface CentralCgEntry {

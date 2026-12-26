@@ -25,6 +25,8 @@ import IngestionJobBadge from './components/IngestionJobBadge';
 import CoverageView from './components/CoverageView';
 import MyPersonalContractsPage from './components/MyPersonalContractsPage';
 import ConnectInsurerPage from './components/ConnectInsurerPage';
+import ShareReceivePage from './components/ShareReceivePage';
+import { getNativePendingShares } from './services/shareReceiver';
 import { Policy, Message, User, AppView, UserProfileData, PolicyType } from './types';
 import { authService } from './services/authService';
 import { storageService } from './services/storageService';
@@ -71,6 +73,12 @@ function App() {
     } else if (pathname === '/confidentialite' || pathname === '/politique-confidentialite') {
       setShowPrivacy(true);
     }
+
+    // Partage automatique (PWA / Android) : /partage ouvre la page de
+    // réception des documents partagés. Si l'utilisateur n'est pas connecté,
+    // l'écran de connexion s'affiche d'abord et handleLogin y revient
+    // (les fichiers restent en attente en IndexedDB / cache natif).
+    if (pathname === '/partage') setActiveView('share');
 
     // Détection des paramètres URL spéciaux
     const params = new URLSearchParams(window.location.search);
@@ -132,6 +140,14 @@ function App() {
     if (loggedInUser.profile) setUserProfile(loggedInUser.profile);
     setMessages([]);
     setActiveView('home');
+    // Reprise après connexion : un partage en attente (page /partage) ou des
+    // PDF partagés avant la connexion (appli Android) rouvrent la réception.
+    if (window.location.pathname === '/partage') setActiveView('share');
+    getNativePendingShares()
+      .then((shares) => {
+        if (shares.length > 0) setActiveView('share');
+      })
+      .catch(() => {});
     setShowAuth(false);
   };
 
@@ -452,6 +468,22 @@ function App() {
             <ConnectInsurerPage
               onBack={() => setActiveView('policies')}
               onImported={async () => { try { const p = await storageService.getPolicies(user.id); setPolicies(p); } catch {} }}
+            />
+          </div>
+        );
+      case 'share':
+        return (
+          <div className="animate-fadeIn">
+            <ShareReceivePage
+              user={user}
+              onDone={async () => {
+                try {
+                  const p = await storageService.getPolicies(user.id);
+                  setPolicies(p);
+                } catch {}
+                setActiveView('policies');
+              }}
+              onBack={() => setActiveView('policies')}
             />
           </div>
         );

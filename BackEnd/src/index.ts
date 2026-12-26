@@ -17,6 +17,7 @@ import sinistreRoutes from './routes/sinistre';
 import adminRoutes from './routes/admin';
 import connectorsRoutes from './routes/connectors';
 import extensionRoutes from './routes/extension';
+import shareRoutes from './routes/share';
 import path from 'path';
 import './db';  // Initialisation de la connexion PostgreSQL
 import { initTelemetry } from './telemetry';
@@ -306,7 +307,11 @@ app.use('/api/admin', csrfMiddleware, adminRoutes);                          // 
 // SANS csrfMiddleware — auth par token d'appareil Bearer, pas de CSRF
 // (voir routes/extension.ts). Feature flag CONNECTORS_ENABLED requis.
 app.use('/api/connectors/extension', extensionRoutes);
-app.use('/api/connectors', csrfMiddleware, connectorsRoutes);                // 🔌 Connexion assistée aux espaces assureurs (flag CONNECTORS_ENABLED, défaut OFF)
+app.use('/api/connectors', csrfMiddleware, connectorsRoutes);
+// 📤 Partage automatique mobile (PWA + Android) : dépôt de PDF détenus par
+// l'utilisateur, équivalent à l'upload manuel — volontairement hors feature
+// flag CONNECTORS_ENABLED (aucun accès à un espace assureur, voir routes/share.ts).
+app.use('/api/share', csrfMiddleware, shareRoutes);                // 🔌 Connexion assistée aux espaces assureurs (flag CONNECTORS_ENABLED, défaut OFF)
 
 // Les routes /api/admin/token-stats sont définies dans admin.ts (authMiddleware + adminMiddleware)
 

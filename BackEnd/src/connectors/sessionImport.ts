@@ -85,6 +85,14 @@ export interface ImportOptions {
   recordConnection?: boolean;
   /** Provenance tracée dans les métadonnées (défaut : `connector:<code>`). */
   source?: string;
+  /**
+   * Import générique (partage mobile PWA/Android) : l'assureur n'est pas
+   * connu d'avance — il est détecté dans le contenu du PDF (sinon 'AUTRE',
+   * migration 026). Le garde-fou « mauvais assureur » est désactivé dans ce
+   * mode : il n'y a pas de code attendu à comparer. Ne pas utiliser pour les
+   * connecteurs mono-assureur (MAIF, AXA), où le garde-fou doit rester actif.
+   */
+  generic?: boolean;
 }
 
 const MAX_FILES = 10;
@@ -462,6 +470,7 @@ export async function importConnectorDocuments(deps: ImportDeps, opts: ImportOpt
       // Garde-fou : un document d'un autre assureur, détecté avec confiance,
       // n'est pas importé sous le mauvais assureur.
       if (
+        !opts.generic &&
         classification.insurerCode &&
         classification.insurerCode !== opts.insurerCode &&
         classification.confidence >= 0.5

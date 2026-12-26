@@ -22,7 +22,9 @@ export const storage = {
       profile: row.profile ? JSON.parse(row.profile) : null,
       isAdmin: row.is_admin,
       isPartner: row.is_partner || false,
-      geminiAiConsent: row.gemini_ai_consent || false
+      geminiAiConsent: row.gemini_ai_consent || false,
+      autoImportConsent: row.auto_import_consent || false,
+      autoImportConsentAt: row.auto_import_consent_at ? new Date(row.auto_import_consent_at).toISOString() : null
     })) as T[];
   },
 
@@ -31,7 +33,7 @@ export const storage = {
    * @param data - Objet utilisateur à sauvegarder
    */
   writeUser: async (data: any) => {
-    let { id, email, firstName, lastName, password, profile, isAdmin, isPartner, geminiAiConsent } = data;
+    let { id, email, firstName, lastName, password, profile, isAdmin, isPartner, geminiAiConsent, autoImportConsent, autoImportConsentAt } = data;
     // Ajout de valeurs par défaut pour firstName et lastName
     if (!firstName) firstName = 'Utilisateur';
     if (!lastName) lastName = 'Inconnu';
@@ -46,11 +48,11 @@ export const storage = {
     if (id) {
       // Mise à jour
       const result = await query(
-        `UPDATE users 
-         SET email = $1, first_name = $2, last_name = $3, password = $4, profile = $5, is_admin = $6, gemini_ai_consent = $7, is_partner = $8, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $9
+        `UPDATE users
+         SET email = $1, first_name = $2, last_name = $3, password = $4, profile = $5, is_admin = $6, gemini_ai_consent = $7, auto_import_consent = $8, auto_import_consent_at = $9, is_partner = $10, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $11
          RETURNING id`,
-        [email, firstName, lastName, password, profileStr, isAdmin || false, geminiAiConsent || false, isPartner || false, id]
+        [email, firstName, lastName, password, profileStr, isAdmin || false, geminiAiConsent || false, autoImportConsent || false, autoImportConsentAt ?? null, isPartner || false, id]
       );
       
       if (result.rows.length === 0) {
@@ -61,10 +63,10 @@ export const storage = {
     } else {
       // Insertion
       const result = await query(
-        `INSERT INTO users (email, first_name, last_name, password, profile, is_admin, gemini_ai_consent, is_partner)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO users (email, first_name, last_name, password, profile, is_admin, gemini_ai_consent, auto_import_consent, auto_import_consent_at, is_partner)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING id`,
-        [email, firstName, lastName, password, profileStr, isAdmin || false, geminiAiConsent || false, isPartner || false]
+        [email, firstName, lastName, password, profileStr, isAdmin || false, geminiAiConsent || false, autoImportConsent || false, autoImportConsentAt ?? null, isPartner || false]
       );
       return result.rows[0].id;
     }

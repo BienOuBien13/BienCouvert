@@ -524,7 +524,9 @@ router.get('/me', authMiddleware, async (req: any, res) => {
         profile: u.profile || {},
         isAdmin: u.isAdmin || false,
         isPartner: u.isPartner || false,
-        geminiAiConsent: u.geminiAiConsent || false
+        geminiAiConsent: u.geminiAiConsent || false,
+        autoImportConsent: u.autoImportConsent || false,
+        autoImportConsentAt: u.autoImportConsentAt || null
       }
     });
   } catch (err) {
@@ -558,7 +560,7 @@ router.put('/me', authMiddleware, async (req: any, res) => {
     
     // Accepte les deux formats : { firstName, ... } (flat) et { user: { firstName, ... } } (wrapped)
     const body = req.body?.user ?? req.body;
-    const { firstName, lastName, email, password, currentPassword, profile, geminiAiConsent } = body;
+    const { firstName, lastName, email, password, currentPassword, profile, geminiAiConsent, autoImportConsent } = body;
     
     // Mise Ã  jour des champs fournis (ne modifie que les champs prÃ©sents dans la requÃªte)
     // â ️ L'email est une clÃ© unique et ne peut pas Ãªtre modifiÃ© aprÃ¨s crÃ©ation du compte
@@ -578,6 +580,14 @@ router.put('/me', authMiddleware, async (req: any, res) => {
     if (geminiAiConsent !== undefined) {
       console.log(`📝 Updating geminiAiConsent: ${user.geminiAiConsent} -> ${geminiAiConsent}`);
       user.geminiAiConsent = geminiAiConsent;
+    }
+    // Import automatique des documents partagés (PWA + Android) : révocable
+    // dans Profil. Horodaté à l'activation, effacé à la révocation. Pas de
+    // mot de passe actuel requis : ce n'est pas un changement d'identifiant.
+    if (autoImportConsent !== undefined) {
+      console.log(`📝 Updating autoImportConsent: ${user.autoImportConsent} -> ${autoImportConsent}`);
+      user.autoImportConsent = autoImportConsent;
+      user.autoImportConsentAt = autoImportConsent ? new Date().toISOString() : null;
     }
     
     console.log('📝 Updated user data:', { id: user.id, name: user.name, email: user.email, profile: user.profile });
@@ -610,7 +620,8 @@ router.put('/me', authMiddleware, async (req: any, res) => {
       ...getAuditContext(req),
       details: {
         fields: Object.keys(req.body).filter(k => k !== 'password' && k !== 'currentPassword'),
-        geminiAiConsentChanged: geminiAiConsent !== undefined
+        geminiAiConsentChanged: geminiAiConsent !== undefined,
+        autoImportConsentChanged: autoImportConsent !== undefined
       }
     });
     
@@ -635,7 +646,9 @@ router.put('/me', authMiddleware, async (req: any, res) => {
         profile: updatedUser.profile,
         isAdmin: updatedUser.isAdmin || false,
         isPartner: updatedUser.isPartner || false,
-        geminiAiConsent: updatedUser.geminiAiConsent || false
+        geminiAiConsent: updatedUser.geminiAiConsent || false,
+        autoImportConsent: updatedUser.autoImportConsent || false,
+        autoImportConsentAt: updatedUser.autoImportConsentAt || null
       }
     });
   } catch (err) {

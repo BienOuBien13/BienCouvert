@@ -5,7 +5,7 @@ import { authService } from '../services/authService';
 // Import Loader2 which was missing and causing a compilation error
 import { 
   User as UserIcon, Mail, Lock, Save, Check,
-  ShieldAlert, Sparkles, Info, Loader2, X, FileText, Shield
+  ShieldAlert, Sparkles, Info, Loader2, X, FileText, Shield, Share2
 } from 'lucide-react';
 
 interface Props {
@@ -23,6 +23,7 @@ export const UserProfile: React.FC<Props> = ({ user, onUpdateUser, onUpdateProfi
   const [lastName, setLastName] = useState(user.lastName);
   const [email, setEmail] = useState(user.email);
   const [password, setPassword] = useState('');
+  const [autoImportConsent, setAutoImportConsent] = useState<boolean>(user.autoImportConsent || false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [profile, setProfile] = useState<UserProfileData>(user.profile || {
@@ -39,7 +40,8 @@ export const UserProfile: React.FC<Props> = ({ user, onUpdateUser, onUpdateProfi
     setFirstName(user.firstName || '');
     setLastName(user.lastName || '');
     setEmail(user.email);
-  }, [user.firstName, user.lastName, user.email]);
+    setAutoImportConsent(user.autoImportConsent || false);
+  }, [user.firstName, user.lastName, user.email, user.autoImportConsent]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,6 +52,7 @@ export const UserProfile: React.FC<Props> = ({ user, onUpdateUser, onUpdateProfi
       const updatedUser = await authService.updateUser(user.id, {
         firstName,
         lastName,
+        autoImportConsent,
         // Email n'est plus envoyé car non modifiable
         password: password || undefined,
         profile
@@ -166,6 +169,42 @@ export const UserProfile: React.FC<Props> = ({ user, onUpdateUser, onUpdateProfi
                 </div>
               </div>
             </div>
+
+          {/* Imports automatiques — documents partagés (PWA + appli Android) */}
+          <div className="pt-6 border-t border-slate-50 space-y-4">
+            <div className="flex items-center gap-3 text-slate-900 mb-4">
+              <Share2 className="w-5 h-5" />
+              <h3 className="font-black text-lg">Imports automatiques</h3>
+            </div>
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoImportConsent}
+                onChange={(e) => setAutoImportConsent(e.target.checked)}
+                className="mt-1 w-6 h-6 shrink-0 accent-primary-600"
+              />
+              <span className="text-sm text-slate-700 leading-relaxed">
+                <strong>J’autorise BienCouvert à importer automatiquement les documents PDF
+                que je partage</strong> depuis une autre appli (MAIF, Fichiers, Gmail…).
+                Les documents sont alors envoyés et analysés dès leur réception, sans
+                que j’aie à cocher une case à chaque fois.
+              </span>
+            </label>
+            {autoImportConsent && user.autoImportConsentAt && (
+              <p className="text-xs text-slate-500 ml-1">
+                Autorisé le {new Date(user.autoImportConsentAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}.
+              </p>
+            )}
+            <p className="text-xs text-slate-500 ml-1">
+              Vous pouvez retirer cette autorisation à tout moment ici (pensez à
+              Enregistrer) : les partages suivants demanderont à nouveau votre accord.
+              Aucun mot de passe d’assureur n’est jamais demandé ni stocké — seuls les
+              PDF que vous partagez vous-même sont traités.
+            </p>
+            <p className="text-xs text-slate-400 italic ml-1">
+              Sans cette autorisation, chaque partage affiche une case à cocher unique avant l’envoi.
+            </p>
+          </div>
 
           {/* Action Footer */}
           <div className="pt-10 border-t border-slate-100 space-y-4">

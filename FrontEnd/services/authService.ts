@@ -169,7 +169,7 @@ export const authService = {
   /**
    * Mise à jour du profil utilisateur
    */
-  updateUser: async (userId: string, data: { firstName: string; lastName: string; email?: string; password?: string; currentPassword?: string; profile?: UserProfileData; geminiAiConsent?: boolean }): Promise<User> => {
+  updateUser: async (userId: string, data: { firstName: string; lastName: string; email?: string; password?: string; currentPassword?: string; profile?: UserProfileData; geminiAiConsent?: boolean; autoImportConsent?: boolean }): Promise<User> => {
     const response = await apiFetch('/auth/me', {
       method: 'PUT',
       body: JSON.stringify(data),
@@ -181,6 +181,25 @@ export const authService = {
     localStorage.setItem(USER_KEY, JSON.stringify(merged));
     
     return merged as User;
+  },
+
+  /**
+   * Récupère l'utilisateur courant depuis le serveur (GET /api/auth/me).
+   * Source de vérité pour les consentements (autoImportConsent) : le cache
+   * localStorage peut être périmé. Rafraîchit le cache quand la requête
+   * réussit ; retourne null si la session est invalide (l'appelant décide
+   * alors quoi faire — la page /partage s'appuie sur le cache dans ce cas).
+   */
+  getMe: async (): Promise<User | null> => {
+    try {
+      const res = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data.user) localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+      return (data.user as User) || null;
+    } catch {
+      return null;
+    }
   },
 
   /**
