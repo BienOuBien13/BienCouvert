@@ -130,7 +130,7 @@ export const AdminView: React.FC = () => {
     try {
       const res = await fetch(
         `${import.meta.env.VITE_API_URL || ''}/api/cg/coverage-facts/${centralCgId}`,
-        { headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` } }
+        { credentials: 'include' } // 🔒 Sécurité (audit 26/12) : cookie httpOnly uniquement.
       );
       const data = await res.json();
       setFacts(Array.isArray(data) ? data : []);
@@ -152,7 +152,7 @@ export const AdminView: React.FC = () => {
     try {
       const res = await fetch(
         `${import.meta.env.VITE_API_URL || ''}/api/cg/user-coverage-facts/${userCgId}`,
-        { headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` } }
+        { credentials: 'include' } // 🔒 Sécurité (audit 26/12) : cookie httpOnly uniquement.
       );
       const data = await res.json();
       setFacts(Array.isArray(data) ? data : []);
@@ -173,9 +173,9 @@ export const AdminView: React.FC = () => {
         : `${import.meta.env.VITE_API_URL || ''}/api/cg/coverage-fact/${factId}`;
       const res = await fetch(endpoint, {
           method: 'PATCH',
+          credentials: 'include', // 🔒 Sécurité (audit 26/12) : cookie httpOnly uniquement.
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${localStorage.getItem('token') || ''}`
           },
           body: JSON.stringify({ coverage_status: newStatus })
         }
@@ -402,7 +402,7 @@ export const AdminView: React.FC = () => {
     try {
       const res = await fetch(
         `${import.meta.env.VITE_API_URL || ''}/api/cg/admin/user-cgs`,
-        { headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` } }
+        { credentials: 'include' } // 🔒 Sécurité (audit 26/12) : cookie httpOnly uniquement.
       );
       const data = await res.json();
       setUserCgList(Array.isArray(data) ? data : []);
@@ -425,7 +425,6 @@ export const AdminView: React.FC = () => {
           method: 'DELETE',
           credentials: 'include',
           headers: {
-            Authorization: `Bearer ${localStorage.getItem('token') || ''}`,
             'X-CSRF-Token': csrf || ''
           }
         }
@@ -450,7 +449,7 @@ export const AdminView: React.FC = () => {
         `${import.meta.env.VITE_API_URL || ''}/api/cg/user/promote-to-central/${entry.id}`,
         {
           method: 'POST',
-          headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
+          credentials: 'include', // 🔒 Sécurité (audit 26/12) : cookie httpOnly uniquement.
         }
       );
       const data = await res.json();
@@ -1367,7 +1366,6 @@ export const AdminView: React.FC = () => {
 // IngestionPanel — Widget d'ingestion automatique de CG
 // =============================================================================
 const API = (import.meta as any).env?.VITE_API_URL ?? '';
-const TOKEN = () => localStorage.getItem('assurclair_token') || '';
 
 interface InsurerScope { code: string; label: string; fullName: string; websiteUrl: string; cgSearchEnabled: boolean; cgSearchPatterns: any; }
 interface TypeScope    { code: string; labelFr: string; }
@@ -1393,12 +1391,13 @@ function IngestionPanel() {
   const [editPatterns, setEditPatterns] = useState<{ insurer: InsurerScope | null; open: boolean }>({ insurer: null, open: false });
   const [patternDraft, setPatternDraft] = useState<{ cgPageUrls: string; pdfPatterns: string; excludePatterns: string; enabled: boolean }>({ cgPageUrls: '', pdfPatterns: '', excludePatterns: '', enabled: false });
 
-  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN()}` };
+  // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
+  const headers = { 'Content-Type': 'application/json' };
 
   const loadScope = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/admin/cg-ingestion/scope`, { headers });
+      const res = await fetch(`${API}/api/admin/cg-ingestion/scope`, { headers, credentials: 'include' });
       const data = await res.json();
       if (res.ok && data.insurers && data.insurance_types) {
         setScope(data);
@@ -1411,7 +1410,7 @@ function IngestionPanel() {
 
   const loadHistory = async () => {
     try {
-      const res = await fetch(`${API}/api/admin/cg-ingestion/history?limit=20`, { headers });
+      const res = await fetch(`${API}/api/admin/cg-ingestion/history?limit=20`, { headers, credentials: 'include' });
       const data = await res.json();
       if (Array.isArray(data)) setHistory(data);
     } catch { /* silencieux */ }
@@ -1424,7 +1423,7 @@ function IngestionPanel() {
 
   const loadJobDetails = async (runId: string) => {
     if (jobDetails[runId]) { setExpandedRun(expandedRun === runId ? null : runId); return; }
-    const res = await fetch(`${API}/api/admin/cg-ingestion/jobs/${runId}`, { headers });
+    const res = await fetch(`${API}/api/admin/cg-ingestion/jobs/${runId}`, { headers, credentials: 'include' });
     const data = await res.json();
     setJobDetails(prev => ({ ...prev, [runId]: data }));
     setExpandedRun(runId);
