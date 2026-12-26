@@ -47,7 +47,6 @@ interface TokenSnapshot {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const API   = (import.meta as any).env?.VITE_API_URL ?? '';
-const TOKEN = () => localStorage.getItem('assurclair_token') || '';
 
 function fmtCost(n: number): string {
   return n < 0.01 ? '< 0,01 €' : `${n.toFixed(4)} €`;
@@ -86,14 +85,15 @@ export default function TokenStatsPanel() {
   const [resetConfirm, setResetConfirm] = useState(false);
   const [actionMsg, setActionMsg]       = useState<string | null>(null);
 
-  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN()}` };
+  // 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement.
+  const headers = { 'Content-Type': 'application/json' };
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const [rStats, rHistory] = await Promise.all([
-        fetch(`${API}/api/admin/token-stats`, { headers }),
-        fetch(`${API}/api/admin/token-stats/history`, { headers }),
+        fetch(`${API}/api/admin/token-stats`, { headers, credentials: 'include' }),
+        fetch(`${API}/api/admin/token-stats/history`, { headers, credentials: 'include' }),
       ]);
       if (rStats.ok)   setStats(await rStats.json());
       if (rHistory.ok) setHistory(await rHistory.json());

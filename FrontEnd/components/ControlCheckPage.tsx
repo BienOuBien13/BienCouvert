@@ -57,10 +57,8 @@ interface SummaryRow {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const API = import.meta.env.VITE_API_URL || '';
-const authHeader = () => ({
-  Authorization: `Bearer ${localStorage.getItem('token') || ''}`,
-  credentials: 'include' as const,
-});
+// 🔒 Sécurité (audit 26/12) : auth par cookie httpOnly uniquement —
+// l'ancien helper authHeader (Bearer depuis localStorage) est supprimé.
 
 /** Parse la réponse — retourne le JSON ou lance une erreur lisible même si la réponse est du HTML */
 async function parseResponse(r: Response) {
@@ -142,7 +140,6 @@ const ControlCheckPage: React.FC = () => {
     setSummaryLoading(true);
     try {
       const r = await fetch(`${API}/api/admin/control-check/summary`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` },
         credentials: 'include',
       });
       const data = await parseResponse(r);
@@ -173,7 +170,6 @@ const ControlCheckPage: React.FC = () => {
       const r = await fetch(`${API}/api/admin/control-check`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${localStorage.getItem('token') || ''}`,
           'Content-Type': 'application/json',
           ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
         },
