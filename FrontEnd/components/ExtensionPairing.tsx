@@ -96,8 +96,10 @@ export default function ExtensionPairing() {
         <div>
           <h3 className="font-black text-slate-800">Extension navigateur — Import MAIF</h3>
           <p className="text-sm text-slate-500">
-            Associez l’extension à votre compte en un code. Ensuite, elle récupère
-            vos documents depuis votre espace MAIF, quand vous le lui demandez.
+            Associez l’extension à votre compte en un code. Ensuite, quand vous êtes
+            connecté sur maif.fr, elle envoie vos nouveaux documents automatiquement
+            vers BienCouvert — seulement si vous l’autorisez dans la popup de
+            l’extension (consentement révocable à tout moment).
           </p>
         </div>
       </div>
@@ -108,7 +110,19 @@ export default function ExtensionPairing() {
           <span>
             L’extension ne voit jamais votre mot de passe MAIF : vous vous connectez
             vous-même sur maif.fr. Elle ne lit que les liens de vos documents, et
-            n’envoie que les PDF que vous choisissez d’envoyer.
+            n’envoie que les PDF couverts par votre consentement — l’envoi
+            automatique se coupe en un clic dans la popup, ou en dissociant
+            l’appareil ici.
+          </span>
+        </p>
+        <p className="flex items-start gap-2">
+          <ShieldCheck className="w-4 h-4 shrink-0 text-primary-600" />
+          <span>
+            Envoi automatique (v2) : vérification toutes les 5 minutes sur vos
+            onglets maif.fr ouverts, déduplication des documents déjà importés,
+            notification à chaque envoi. Sans votre consentement, rien n’est
+            envoyé automatiquement — le bouton « Analyser » manuel reste
+            disponible dans la popup.
           </span>
         </p>
       </div>

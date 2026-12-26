@@ -7,9 +7,10 @@
 </head>
 <body>
   <header>
+    <img src="icons/icon48.png" alt="" class="logo">
     <div>
       <h1>BienCouvert — Import MAIF</h1>
-      <p class="subtitle">Vos documents MAIF, vers votre portefeuille.</p>
+      <p class="subtitle">Vos documents MAIF, vers votre portefeuille — automatiquement.</p>
     </div>
   </header>
 
@@ -28,21 +29,70 @@
     <button id="btn-pair" class="btn primary">Associer l’extension</button>
     <p class="privacy">
       L’extension ne voit jamais votre mot de passe MAIF : vous vous connectez
-      vous-même sur maif.fr, elle ne fait que récupérer les PDF que vous choisissez
-      d’envoyer.
+      vous-même sur maif.fr. Une fois associée, elle peut envoyer vos documents
+      automatiquement — mais seulement si vous cochez le consentement
+      ci-dessous, dans l’écran suivant. Vous pouvez le retirer à tout moment.
     </p>
   </section>
 
   <!-- Vue : extension associée -->
   <section id="view-main" class="hidden">
     <div id="device-info" class="device"></div>
+
+    <!-- Consentement à l'envoi automatique (v2) -->
+    <div class="consent">
+      <label class="check-row">
+        <input type="checkbox" id="consent-auto">
+        <span>
+          <strong>Envoi automatique de mes documents MAIF</strong><br>
+          <span class="muted">Quand je suis connecté sur maif.fr, l’extension
+          envoie seule mes nouveaux documents vers BienCouvert. Je peux couper
+          l’envoi à tout moment en décochant cette case.</span>
+        </span>
+      </label>
+      <p id="consent-date" class="muted small"></p>
+    </div>
+
+    <!-- Réglages de l'envoi automatique (v2) -->
+    <div id="settings" class="settings hidden">
+      <label class="check-row">
+        <input type="checkbox" id="set-autosend">
+        <span>Envoi automatique activé <span class="muted">(vérification toutes les 5 min sur les onglets maif.fr ouverts)</span></span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="set-ask">
+        <span>Me demander avant d’envoyer <span class="muted">(les nouveaux documents attendent votre validation ici)</span></span>
+      </label>
+      <p class="settings-title">Types de documents à envoyer :</p>
+      <div id="doc-types" class="doc-types"></div>
+    </div>
+
+    <div id="auto-status" class="status"></div>
+
     <div class="actions">
       <button id="btn-open-maif" class="btn secondary">Ouvrir maif.fr</button>
+      <button id="btn-autoscan" class="btn secondary">Vérifier maintenant</button>
+    </div>
+
+    <!-- Documents en attente de validation (mode « demander avant d'envoyer ») -->
+    <div id="pending-wrap" class="hidden">
+      <p class="settings-title">En attente de votre validation :</p>
+      <div id="pending" class="docs"></div>
+      <div class="actions">
+        <button id="btn-approve" class="btn primary">Envoyer la sélection</button>
+        <button id="btn-dismiss" class="btn secondary">Ignorer la sélection</button>
+      </div>
+    </div>
+
+    <!-- Repli manuel (v0.1, conservé) -->
+    <div class="actions">
       <button id="btn-scan" class="btn primary">Analyser mes documents MAIF</button>
     </div>
     <div id="docs" class="docs"></div>
     <button id="btn-send" class="btn primary hidden">Envoyer à BienCouvert</button>
     <div id="result" class="result"></div>
+
+    <div id="activity" class="activity"></div>
     <div id="recent" class="recent"></div>
     <div class="footer-actions">
       <button id="btn-open-app" class="link">Voir mon portefeuille</button>

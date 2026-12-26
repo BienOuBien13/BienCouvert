@@ -212,6 +212,11 @@ router.post('/pair', async (req: Request, res: Response) => {
  * Déduplication par hash SHA-256 côté import (voir sessionImport.ts) :
  * un document déjà importé est signalé en `skipped` (raison « Doublon »)
  * et compté en `duplicates`, jamais ré-ingéré.
+ * v2 : l'extension envoie `metadata.autoSend: true` quand l'envoi est
+ * automatique (consentement accordé dans la popup) ; la provenance devient
+ * alors `extension:mai01:auto` (au lieu de `extension:mai01`), pour tracer
+ * les imports automatiques (audit DPO) et les distinguer dans
+ * GET /extension/status (le filtre `source LIKE 'extension:%'` les couvre).
  */
 router.post('/import', extensionAuth, upload.array('files', 10), async (req: any, res: Response) => {
   try {
@@ -221,12 +226,21 @@ router.post('/import', extensionAuth, upload.array('files', 10), async (req: any
     if (files.length === 0) {
       return res.status(400).json({ error: 'Aucun fichier PDF fourni (champ `files`)' });
     }
+    // v2 : l'envoi automatique est signalé par l'extension dans metadata.
+    // Parsing défensif : métadonnées illisibles = envoi manuel par défaut.
+    let autoSend = false;
+    try {
+      const meta = typeof req.body?.metadata === 'string' ? JSON.parse(req.body.metadata) : req.body?.metadata;
+      autoSend = meta?.autoSend === true;
+    } catch {
+      autoSend = false;
+    }
     const result = await importConnectorDocuments(prodDeps, {
       userId: req.device.userId,
       userEmail: req.device.userEmail,
       insurerCode: config.code,
       files: files.map((f) => ({ buffer: f.buffer, originalname: f.originalname, mimetype: f.mimetype })),
-      source: `extension:${config.code.toLowerCase()}`,
+      source: `extension:${config.code.toLowerCase()}${autoSend ? ':auto' : ''}`,
     });
     const duplicates = result.skipped.filter((s) => s.reason.startsWith('Doublon')).length;
     res.status(202).json({ success: true, duplicates, ...result });

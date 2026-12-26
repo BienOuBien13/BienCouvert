@@ -1,7 +1,13 @@
 /* =============================================================================
- * BienCouvert — Import MAIF (v0.1) — popup
+ * BienCouvert — Import MAIF (v2 « automatique ») — popup
  * Toute la logique métier vit dans background.js ; la popup ne fait
  * qu'afficher l'état et relayer les clics de l'utilisateur.
+ *
+ * v2 : consentement à l'envoi automatique (case horodatée, révocable),
+ * réglages (envoi auto, demander avant d'envoyer, types de documents),
+ * file d'attente des documents à valider, journal d'activité, bouton
+ * « Vérifier maintenant ». Le parcours manuel v0.1 (Analyser / Envoyer)
+ * est conservé comme repli.
  * ============================================================================= */
 
 const $ = (id) => document.getElementById(id);
@@ -47,10 +53,20 @@ const DOC_TYPE_LABELS = {
 };
 
 let scannedDocs = [];
+let currentState = null;
+
+function fmtDate(iso) {
+  try {
+    return new Date(iso).toLocaleString('fr-FR');
+  } catch (e) {
+    return '';
+  }
+}
 
 async function refresh() {
   showError(null);
   const state = await send({ type: 'BC_GET_STATE' });
+  currentState = state;
   if (!state.paired) {
     $('view-pair').classList.remove('hidden');
     $('view-main').classList.add('hidden');
@@ -62,7 +78,35 @@ async function refresh() {
   $('device-info').innerHTML =
     `Associée au compte <strong>${escapeHtml(device.userEmail || '')}</strong>` +
     (device.expiresAt ? `<br>Association valable jusqu’au ${escapeHtml(new Date(device.expiresAt).toLocaleDateString('fr-FR'))}` : '') +
-    (state.lastSync ? `<br>Dernière synchronisation : ${escapeHtml(new Date(state.lastSync).toLocaleString('fr-FR'))}` : '');
+    (state.lastSync ? `<br>Dernière synchronisation : ${escapeHtml(fmtDate(state.lastSync))}` : '');
+
+  // Consentement + réglages
+  const consent = state.consent || { granted: false };
+  $('consent-auto').checked = consent.granted === true;
+  $('consent-date').textContent = consent.granted && consent.grantedAt
+    ? `Consentement accordé le ${fmtDate(consent.grantedAt)}.`
+    : 'Envoi automatique coupé : aucun document n’est envoyé sans votre accord.';
+  $('settings').classList.toggle('hidden', consent.granted !== true);
+  const settings = state.settings || {};
+  $('set-autosend').checked = settings.autoSend !== false;
+  $('set-ask').checked = settings.askBeforeSend === true;
+  renderDocTypes(settings.docTypes || {});
+
+  // Statut de l'envoi automatique
+  const status = $('auto-status');
+  if (consent.granted !== true) {
+    status.innerHTML = '<span class="warn">Envoi automatique : coupé (consentement non accordé).</span>';
+  } else if (settings.autoSend === false) {
+    status.innerHTML = '<span class="warn">Envoi automatique : en pause (réglage désactivé).</span>';
+  } else if (state.backoffUntil && new Date(state.backoffUntil).getTime() > Date.now()) {
+    status.innerHTML = `<span class="warn">Envoi automatique : en pause temporaire (erreur récente, reprise vers ${escapeHtml(fmtDate(state.backoffUntil))}).</span>`;
+  } else {
+    status.innerHTML = '<span class="ok">Envoi automatique : actif — vérification toutes les 5 min sur vos onglets maif.fr.</span>';
+  }
+
+  renderPending(state.pending || []);
+  renderActivity(state.activity || []);
+
   if (state.recentImports && state.recentImports.length > 0) {
     $('recent').innerHTML =
       '<strong>Derniers imports :</strong><br>' +
@@ -71,6 +115,49 @@ async function refresh() {
     $('recent').innerHTML = '';
   }
   if (state.lastError) showError(state.lastError);
+}
+
+function renderDocTypes(docTypes) {
+  $('doc-types').innerHTML = Object.keys(DOC_TYPE_LABELS)
+    .map(
+      (t) =>
+        `<label class="check-row small"><input type="checkbox" data-doctype="${t}" ` +
+        `${docTypes[t] !== false ? 'checked' : ''}>` +
+        `<span>${escapeHtml(DOC_TYPE_LABELS[t])}</span></label>`
+    )
+    .join('');
+}
+
+function renderPending(pending) {
+  const wrap = $('pending-wrap');
+  if (!pending.length) {
+    wrap.classList.add('hidden');
+    $('pending').innerHTML = '';
+    return;
+  }
+  wrap.classList.remove('hidden');
+  $('pending').innerHTML = pending
+    .map(
+      (d) =>
+        `<label class="doc pending-doc"><input type="checkbox" data-pending-url="${escapeHtml(d.url)}" checked>` +
+        `<span class="title">${escapeHtml(d.title)}</span>` +
+        `<span class="type">${escapeHtml(DOC_TYPE_LABELS[d.documentType] || d.documentType)}</span></label>`
+    )
+    .join('');
+}
+
+function renderActivity(activity) {
+  const box = $('activity');
+  if (!activity.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML =
+    '<strong>Activité récente :</strong><br>' +
+    activity
+      .slice(0, 8)
+      .map((a) => `• ${escapeHtml(fmtDate(a.at))} — ${escapeHtml(a.text)}`)
+      .join('<br>');
 }
 
 function renderDocs(docs) {
@@ -114,6 +201,28 @@ function renderResult(summary) {
   scannedDocs = [];
 }
 
+function selectedPendingUrls() {
+  return [...document.querySelectorAll('input[data-pending-url]:checked')].map((el) =>
+    el.getAttribute('data-pending-url')
+  );
+}
+
+async function pushSettings() {
+  const docTypes = {};
+  document.querySelectorAll('input[data-doctype]').forEach((el) => {
+    docTypes[el.getAttribute('data-doctype')] = el.checked;
+  });
+  await send({
+    type: 'BC_SET_SETTINGS',
+    settings: {
+      autoSend: $('set-autosend').checked,
+      askBeforeSend: $('set-ask').checked,
+      docTypes,
+    },
+  });
+  await refresh();
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   refresh();
 
@@ -139,8 +248,58 @@ document.addEventListener('DOMContentLoaded', () => {
     await refresh();
   });
 
+  $('consent-auto').addEventListener('change', async () => {
+    showError(null);
+    const res = await send({ type: 'BC_SET_CONSENT', granted: $('consent-auto').checked });
+    if (!res.ok) showError(res.message || 'Impossible de modifier le consentement.');
+    await refresh();
+  });
+
+  $('set-autosend').addEventListener('change', pushSettings);
+  $('set-ask').addEventListener('change', pushSettings);
+  $('doc-types').addEventListener('change', pushSettings);
+
   $('btn-open-maif').addEventListener('click', () => {
     chrome.tabs.create({ url: 'https://www.maif.fr/' });
+  });
+
+  $('btn-autoscan').addEventListener('click', async () => {
+    showError(null);
+    $('btn-autoscan').disabled = true;
+    $('btn-autoscan').textContent = 'Vérification…';
+    const res = await send({ type: 'BC_AUTO_SCAN' });
+    $('btn-autoscan').disabled = false;
+    $('btn-autoscan').textContent = 'Vérifier maintenant';
+    if (!res.ok) showError(res.message || 'Vérification impossible.');
+    await refresh();
+  });
+
+  $('btn-approve').addEventListener('click', async () => {
+    const urls = selectedPendingUrls();
+    if (!urls.length) {
+      showError('Sélectionnez au moins un document à envoyer.');
+      return;
+    }
+    showError(null);
+    $('btn-approve').disabled = true;
+    const res = await send({ type: 'BC_APPROVE_PENDING', urls });
+    $('btn-approve').disabled = false;
+    if (!res.ok) {
+      showError(res.message || 'Envoi impossible.');
+      return;
+    }
+    renderResult(res);
+    await refresh();
+  });
+
+  $('btn-dismiss').addEventListener('click', async () => {
+    const urls = selectedPendingUrls();
+    if (!urls.length) {
+      showError('Sélectionnez au moins un document à ignorer.');
+      return;
+    }
+    await send({ type: 'BC_DISMISS_PENDING', urls });
+    await refresh();
   });
 
   $('btn-scan').addEventListener('click', async () => {
@@ -183,7 +342,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('btn-unpair').addEventListener('click', async () => {
-    if (!window.confirm('Dissocier cette extension de votre compte BienCouvert ?')) return;
+    if (!window.confirm('Dissocier cette extension de votre compte BienCouvert ? L’envoi automatique sera coupé.')) return;
     await send({ type: 'BC_UNPAIR' });
     scannedDocs = [];
     $('docs').innerHTML = '';

@@ -20,7 +20,7 @@ h1 { font-size: 15px; margin: 0; }
 .hint { color: #475569; margin: 0 0 10px; line-height: 1.45; }
 .privacy { color: #64748b; font-size: 11px; line-height: 1.45; margin: 10px 0 0; }
 label { display: block; font-weight: 600; margin: 10px 0 4px; }
-input {
+input[type="text"] {
   width: 100%; padding: 10px; font-size: 18px; letter-spacing: 6px; text-align: center;
   border: 1px solid #cbd5e1; border-radius: 8px;
 }
@@ -55,3 +55,31 @@ input {
 .footer-actions { display: flex; justify-content: space-between; margin-top: 10px; }
 .link { background: none; border: 0; color: #0f766e; cursor: pointer; font-size: 12px; padding: 4px 0; }
 .link.danger { color: #b91c1c; }
+
+/* --- v2 : consentement, réglages, statut, activité ----------------------- */
+.consent {
+  background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px;
+  padding: 10px; margin-bottom: 10px;
+}
+.check-row {
+  display: flex; gap: 8px; align-items: flex-start;
+  font-weight: 400; margin: 0; line-height: 1.45; cursor: pointer;
+}
+.check-row.small { font-size: 12px; margin: 2px 0; }
+.check-row input[type="checkbox"] { margin-top: 2px; flex-shrink: 0; accent-color: #0f766e; }
+.muted { color: #64748b; font-weight: 400; }
+.small { font-size: 11px; }
+#consent-date { margin: 6px 0 0; }
+.settings {
+  border: 1px solid #e2e8f0; border-radius: 8px;
+  padding: 10px; margin-bottom: 10px;
+}
+.settings .check-row { margin-bottom: 8px; }
+.settings-title { font-weight: 700; font-size: 12px; margin: 10px 0 4px; }
+.doc-types { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
+.status { font-size: 12px; line-height: 1.5; margin: 0 0 4px; }
+.status .ok { color: #166534; }
+.status .warn { color: #92400e; }
+.pending-doc { align-items: center; cursor: pointer; }
+.pending-doc input[type="checkbox"] { flex-shrink: 0; accent-color: #0f766e; }
+.activity { font-size: 11px; color: #64748b; margin: 8px 0; line-height: 1.6; }
